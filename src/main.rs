@@ -2,6 +2,9 @@ use bitstream_io::BitRead;
 use bitstream_io::BitReader;
 use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::ops::Div;
 use std::{
     fs,
     io::{Cursor, Read},
@@ -54,30 +57,85 @@ fn parse_au(access_unit: Vec<u8>) {
     }
 }
 
-fn parse_pbu(pbu: Vec<u8>) {
-    let mut cursor = Cursor::new(pbu);
-    let pbu_type = cursor.read_u8().unwrap();
-    let group_id = cursor.read_u16::<BigEndian>().unwrap();
-    let reserved_zero_8bits = cursor.read_u8().unwrap();
-    println!(
-        "pbu_header: pbu_type: {pbu_type}, group_id: {group_id}, reserved_zero_8bits: {reserved_zero_8bits}",
-    );
-    if reserved_zero_8bits != 0 {
-        return;
-    }
-    match pbu_type {
-        1 => parse_frame(&mut cursor),
-        2 => todo!(),
-        25 => todo!(),
-        26 => todo!(),
-        27 => todo!(),
-        65 => todo!(),
-        66 => parse_metadata(&mut cursor),
-        67 => todo!(),
-        _ => todo!(),
-    };
+#[derive(Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum PbuType {
+    PrimaryFrame = 1u8,
+    NonPrimaryFrame = 2u8,
+    PreviewFrame = 25u8,
+    DepthFrame = 26u8,
+    AlphaFrame = 27u8,
+    AccessUnitInformation = 65u8,
+    Metadata = 66u8,
+    Filler = 67u8,
 }
 
+impl From<u8> for PbuType {
+    fn from(value: u8) -> Self {
+        match value {
+            1u8 => PbuType::PrimaryFrame,
+            2u8 => PbuType::NonPrimaryFrame,
+            25u8 => PbuType::PreviewFrame,
+            26u8 => PbuType::DepthFrame,
+            27u8 => PbuType::AlphaFrame,
+            65u8 => PbuType::AccessUnitInformation,
+            66u8 => PbuType::Metadata,
+            67u8 => PbuType::Filler,
+            _ => unimplemented!("APV Primitive Bitstream Unit of {} is not valid", value),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChromaFormat {
+    Mono = 0,
+    HorizSubsample = 2,
+    NoSubsample = 3,
+    FourChannel = 4,
+}
+
+impl ChromaFormat {
+    fn sub_width_c(&self) -> u32 {
+        match self {
+            ChromaFormat::Mono => 1,
+            ChromaFormat::HorizSubsample => 2,
+            ChromaFormat::NoSubsample => 1,
+            ChromaFormat::FourChannel => 1,
+        }
+    }
+
+    fn sub_height_c(&self) -> u32 {
+        match self {
+            ChromaFormat::Mono => 1,
+            ChromaFormat::HorizSubsample => 1,
+            ChromaFormat::NoSubsample => 1,
+            ChromaFormat::FourChannel => 1,
+        }
+    }
+
+    fn num_comps(&self) -> u8 {
+        match self {
+            ChromaFormat::Mono => 1,
+            ChromaFormat::HorizSubsample => 3,
+            ChromaFormat::NoSubsample => 3,
+            ChromaFormat::FourChannel => 4,
+        }
+    }
+}
+
+impl From<u8> for ChromaFormat {
+    fn from(value: u8) -> Self {
+        match value {
+            0u8 => ChromaFormat::Mono,
+            2u8 => ChromaFormat::HorizSubsample,
+            3u8 => ChromaFormat::NoSubsample,
+            4u8 => ChromaFormat::FourChannel,
+            _ => unimplemented!("APV chroma format of {} is not valid", value),
+        }
+    }
+}
+
+#[derive(Debug)]
 struct FrameInfo {
     profile_idc: u8,
     level_idc: u8,
@@ -85,12 +143,13 @@ struct FrameInfo {
     reserved_zero_5bits: u8,
     frame_width: u32,
     frame_height: u32,
-    chroma_format_idc: u8,
+    chroma_format_idc: ChromaFormat,
     bit_depth_minus8: u8,
     capture_time_distance: u8,
     reserved_zero_8bits: u8,
 }
 
+#[derive(Debug)]
 struct ColourDescription {
     color_primaries: u8,
     transfer_characteristics: u8,
@@ -98,13 +157,18 @@ struct ColourDescription {
     full_range_flag: bool,
 }
 
-struct QuantisationMatrix {}
+#[derive(Debug)]
+struct QuantisationMatrix {
+    matrices: Vec<[[u8; 8]; 8]>,
+}
 
+#[derive(Debug)]
 struct TileInfo {
     tile_width_in_mbs: u32,
     tile_height_in_mbs: u32,
 }
 
+#[derive(Debug)]
 struct FrameHeader {
     frame_info: FrameInfo,
     reserved_zero_8bits_1: u8,
@@ -112,6 +176,41 @@ struct FrameHeader {
     q_matrix: Option<QuantisationMatrix>,
     tile_info: TileInfo,
     reserved_zero_8bits_2: u8,
+}
+
+impl FrameHeader {
+    fn get_num_tiles(&self) -> u32 {
+        let tile_width = self.tile_info.tile_width_in_mbs * MB_WIDTH;
+        let tile_height = self.tile_info.tile_height_in_mbs * MB_HEIGHT;
+        let tile_cols = self.frame_info.frame_width.div_ceil(tile_width);
+        let tile_rows = self.frame_info.frame_height.div_ceil(tile_height);
+        tile_cols * tile_rows
+    }
+
+    fn get_num_components(&self) -> u8 {
+        self.frame_info.chroma_format_idc.num_comps()
+    }
+}
+
+fn parse_pbu(pbu: Vec<u8>) {
+    let mut cursor = Cursor::new(pbu);
+    let pbu_type: PbuType = cursor.read_u8().unwrap().into();
+    let group_id = cursor.read_u16::<BigEndian>().unwrap();
+    let reserved_zero_8bits = cursor.read_u8().unwrap();
+    println!("pbu_header: pbu_type: {pbu_type:?}, group_id: {group_id}",);
+    if reserved_zero_8bits != 0 {
+        return;
+    }
+    match pbu_type {
+        PbuType::PrimaryFrame => parse_frame(&mut cursor),
+        PbuType::NonPrimaryFrame => todo!(),
+        PbuType::PreviewFrame => todo!(),
+        PbuType::DepthFrame => todo!(),
+        PbuType::AlphaFrame => todo!(),
+        PbuType::AccessUnitInformation => todo!(),
+        PbuType::Metadata => parse_metadata(&mut cursor),
+        PbuType::Filler => todo!(),
+    };
 }
 
 fn parse_frame(cursor: &mut Cursor<Vec<u8>>) {
@@ -128,8 +227,129 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) {
     if frame_header.reserved_zero_8bits_2 != 0 {
         return;
     }
-    // todo; tiles
+    println!("frame_info: {:?}", frame_header.frame_info);
+    let num_tiles = frame_header.get_num_tiles();
+    println!("num_tiles: {num_tiles}");
+    let num_components = frame_header.get_num_components();
+    println!("num_components: {num_components}");
+    for _ in 0..num_tiles {
+        let tile_size = cursor.read_u32::<BigEndian>().unwrap();
+        // println!("tile_size: {tile_size}");
+        let initial_position = cursor.position();
+        let tile_header = parse_tile_header(cursor, num_components);
+        // println!("tile_header: {:?}", tile_header);
+
+        for component_index in 0..num_components {
+            let component_data_len = tile_header.tile_data_size[component_index as usize];
+            let mut component_data: Vec<u8> = vec![0; component_data_len as usize];
+            cursor.read_exact(&mut component_data).unwrap();
+            parse_tile_data(
+                &frame_header.tile_info,
+                &frame_header.frame_info.chroma_format_idc,
+                component_data,
+                component_index,
+            );
+        }
+        let remaining_bytes_in_tile = initial_position + tile_size as u64 - cursor.position();
+        if remaining_bytes_in_tile != 0 {
+            cursor
+                .seek(SeekFrom::Current(remaining_bytes_in_tile as i64))
+                .unwrap();
+            panic!("should not be bytes left, found {remaining_bytes_in_tile}");
+        }
+    }
     // todo: filler
+}
+
+fn parse_tile_data(
+    tile_info: &TileInfo,
+    chroma_format: &ChromaFormat,
+    component_data: Vec<u8>,
+    component_index: u8,
+) {
+    // TODO: look these up based on chroma_format_idc
+    let sub_w = if component_index == 0 {
+        1
+    } else {
+        chroma_format.sub_width_c()
+    };
+    let sub_h = if component_index == 0 {
+        1
+    } else {
+        chroma_format.sub_height_c()
+    };
+    let block_w = MB_WIDTH.div(sub_w);
+    let block_h = MB_HEIGHT.div(sub_h);
+    let cursor = Cursor::new(component_data);
+    let mut bitreader = BitReader::endian(cursor, bitstream_io::BigEndian);
+    for _mb_row in 0..tile_info.tile_height_in_mbs {
+        for _mb_col in 0..tile_info.tile_width_in_mbs {
+            let k_param_dc = 5u8; // Why?
+            let _k_param_ac = 0u8; // Why?
+            let _prev_dc = 0;
+            let _prev_dc_diff = 20;
+            let _prev_1st_ac_level = 0;
+            for _y in (0..block_h).step_by(8) {
+                for _x in (0..block_w).step_by(8) {
+                    let symbol = read_variable_length_code(&mut bitreader, k_param_dc);
+                    // println!("symbol: {symbol}");
+                    let sign_dc_coeff_diff = if symbol != 0 {
+                        bitreader.read_bit().unwrap()
+                    } else {
+                        false
+                    };
+                    let dc_diff: i32 = if sign_dc_coeff_diff { -symbol } else { symbol };
+                    let k_param_dc = if symbol > 0 {
+                        (symbol >> 1).clamp(0, 5)
+                    } else {
+                        0
+                    };
+                    // println!("abs_dc_diff:{symbol}, dc_diff: {dc_diff}, kparam_dc: {k_param_dc}");
+                    /*
+                    TransCoeff[cIdx][xMb // subW + x][yMb // subH + y] = PrevDC + abs_dc_coeff_diff * (1 - 2*sign_dc_coeff_diff)
+                    PrevDC = TransCoeff[cIdx][xMb // subW + x][yMb // subH + y]
+                    PrevDcDiff = abs_dc_coeff_diff
+                    ac_coeff_coding(xMb // subW + x, yMb // subH + y, log2(TrSize), log2(TrSize), cIdx)
+                    */
+                }
+            }
+        }
+    }
+}
+
+fn read_variable_length_code(
+    bitreader: &mut BitReader<Cursor<Vec<u8>>, bitstream_io::BigEndian>,
+    k_param: u8,
+) -> i32 {
+    let mut k: u32 = k_param as u32;
+    let mut symbol_value = 0i32;
+    let parse_exp_golomb;
+    if bitreader.read_bit().unwrap() {
+        parse_exp_golomb = false;
+    } else {
+        if !bitreader.read_bit().unwrap() {
+            symbol_value += 1 << k;
+            parse_exp_golomb = false;
+        } else {
+            symbol_value += 2 << k;
+            parse_exp_golomb = true;
+        }
+    }
+
+    if parse_exp_golomb {
+        loop {
+            if bitreader.read_bit().unwrap() {
+                break;
+            } else {
+                symbol_value += 1 << k;
+                k += 1;
+            }
+        }
+    }
+    if k > 0 {
+        symbol_value += bitreader.read_unsigned_var::<u32>(k).unwrap() as i32;
+    }
+    symbol_value
 }
 
 fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
@@ -154,8 +374,17 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
     let use_q_matrix = bitreader.read_bit().unwrap();
     println!("use_q_matrix: {use_q_matrix}");
     let q_matrix = if use_q_matrix {
-        // TODO: quantization_matrix
-        Some(QuantisationMatrix {})
+        let mut matrices = Vec::with_capacity(frame_info.chroma_format_idc.num_comps().into());
+        for _i in 0..frame_info.chroma_format_idc.num_comps() {
+            let mut matrix: [[u8; 8]; 8] = [[0u8; 8]; 8];
+            for y in 0..8 {
+                for x in 0..8 {
+                    matrix[x][y] = bitreader.read::<8, u8>().unwrap();
+                }
+            }
+            matrices.push(matrix);
+        }
+        Some(QuantisationMatrix { matrices })
     } else {
         None
     };
@@ -174,6 +403,7 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
 
 fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
     let profile_idc = cursor.read_u8().unwrap();
+    println!("profile level: {}", (profile_idc as f32) / 30.0);
     let level_idc = cursor.read_u8().unwrap();
     let temp = cursor.read_u8().unwrap();
     let band_idc = temp >> 5;
@@ -182,7 +412,7 @@ fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
     let frame_height = cursor.read_u24::<BigEndian>().unwrap();
     println!("frame_width: {frame_width}, frame_height: {frame_height}");
     let temp = cursor.read_u8().unwrap();
-    let chroma_format_idc = temp >> 4;
+    let chroma_format_idc: ChromaFormat = (temp >> 4).into();
     let bit_depth_minus8 = temp & 0b1111;
     let capture_time_distance = cursor.read_u8().unwrap();
     let reserved_zero_8bits = cursor.read_u8().unwrap();
@@ -222,6 +452,42 @@ fn parse_tile_info(
     TileInfo {
         tile_width_in_mbs,
         tile_height_in_mbs,
+    }
+}
+
+#[derive(Debug)]
+struct TileHeader {
+    tile_header_size: u16,
+    tile_index: u16,
+    tile_data_size: Vec<u32>,
+    tile_qp: Vec<u8>,
+    reserved_zero_8bits: u8,
+}
+
+fn parse_tile_header(cursor: &mut Cursor<Vec<u8>>, num_components: u8) -> TileHeader {
+    let initial_pos = cursor.position();
+    let tile_header_size = cursor.read_u16::<BigEndian>().unwrap();
+    let tile_index = cursor.read_u16::<BigEndian>().unwrap();
+    let mut tile_data_size: Vec<u32> = vec![];
+    for _ in 0..num_components {
+        tile_data_size.push(cursor.read_u32::<BigEndian>().unwrap());
+    }
+    let mut tile_qp: Vec<u8> = vec![];
+    for _ in 0..num_components {
+        tile_qp.push(cursor.read_u8().unwrap());
+    }
+    let reserved_zero_8bits = cursor.read_u8().unwrap();
+    // println!(
+    //     "cursor position: {}, initial_position: {initial_pos}, tile_header_size: {tile_header_size}",
+    //    cursor.position()
+    //);
+    assert!(cursor.position() == initial_pos + tile_header_size as u64);
+    TileHeader {
+        tile_header_size,
+        tile_index,
+        tile_data_size,
+        tile_qp,
+        reserved_zero_8bits,
     }
 }
 
