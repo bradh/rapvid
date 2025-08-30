@@ -2,6 +2,7 @@ use bitstream_io::BitRead;
 use bitstream_io::BitReader;
 use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
+use std::io::Error;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::ops::Div;
@@ -30,7 +31,7 @@ fn main() {
         println!("au_size: {au_size}");
         let mut access_unit: Vec<u8> = vec![0; au_size as usize];
         cursor.read_exact(&mut access_unit).unwrap();
-        parse_au(access_unit);
+        parse_au(access_unit).unwrap();
     }
     println!(
         "pos: {}, size: {}, difference: {}",
@@ -40,7 +41,7 @@ fn main() {
     );
 }
 
-fn parse_au(access_unit: Vec<u8>) {
+fn parse_au(access_unit: Vec<u8>) -> Result<(), Error> {
     let au_size: u64 = access_unit.len() as u64;
     let mut cursor = Cursor::new(access_unit);
     let mut signature = vec![0; 4];
@@ -50,11 +51,12 @@ fn parse_au(access_unit: Vec<u8>) {
         let pbu_size = cursor.read_u32::<BigEndian>().unwrap();
         let mut pbu: Vec<u8> = vec![0; pbu_size as usize];
         cursor.read_exact(&mut pbu).unwrap();
-        parse_pbu(pbu);
+        parse_pbu(pbu)?;
         if cursor.position() >= au_size {
             break;
         }
     }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -137,25 +139,25 @@ impl From<u8> for ChromaFormat {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Profile {
-    Profile_422_10 = 33,
-    Profile_422_12 = 44,
-    Profile_444_10 = 55,
-    Profile_444_12 = 66,
-    Profile_4444_10 = 77,
-    Profile_4444_12 = 88,
-    Profile_400_10 = 99,
+    Profile422_10 = 33,
+    Profile422_12 = 44,
+    Profile444_10 = 55,
+    Profile444_12 = 66,
+    Profile4444_10 = 77,
+    Profile4444_12 = 88,
+    Profile400_10 = 99,
 }
 
 impl From<u8> for Profile {
     fn from(value: u8) -> Self {
         match value {
-            33u8 => Profile::Profile_422_10,
-            44u8 => Profile::Profile_422_12,
-            55u8 => Profile::Profile_444_10,
-            66u8 => Profile::Profile_444_12,
-            77u8 => Profile::Profile_4444_10,
-            88u8 => Profile::Profile_4444_12,
-            99u8 => Profile::Profile_400_10,
+            33u8 => Profile::Profile422_10,
+            44u8 => Profile::Profile422_12,
+            55u8 => Profile::Profile444_10,
+            66u8 => Profile::Profile444_12,
+            77u8 => Profile::Profile4444_10,
+            88u8 => Profile::Profile4444_12,
+            99u8 => Profile::Profile400_10,
             _ => unimplemented!("APV profile of {} is not valid", value),
         }
     }
@@ -218,14 +220,17 @@ impl FrameHeader {
     }
 }
 
-fn parse_pbu(pbu: Vec<u8>) {
+fn parse_pbu(pbu: Vec<u8>) -> Result<(), Error> {
     let mut cursor = Cursor::new(pbu);
     let pbu_type: PbuType = cursor.read_u8().unwrap().into();
     let group_id = cursor.read_u16::<BigEndian>().unwrap();
     let reserved_zero_8bits = cursor.read_u8().unwrap();
     println!("pbu_header: pbu_type: {pbu_type:?}, group_id: {group_id}",);
     if reserved_zero_8bits != 0 {
-        return;
+        Error::new(
+            std::io::ErrorKind::InvalidData,
+            "PBU header reserved zero 8 bits not actually zero",
+        );
     }
     match pbu_type {
         PbuType::PrimaryFrame => parse_frame(&mut cursor),
@@ -236,22 +241,34 @@ fn parse_pbu(pbu: Vec<u8>) {
         PbuType::AccessUnitInformation => todo!(),
         PbuType::Metadata => parse_metadata(&mut cursor),
         PbuType::Filler => todo!(),
-    };
+    }
 }
 
-fn parse_frame(cursor: &mut Cursor<Vec<u8>>) {
-    let frame_header: FrameHeader = parse_frame_header(cursor);
+fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
+    let frame_header: FrameHeader = parse_frame_header(cursor)?;
     if frame_header.frame_info.reserved_zero_5bits != 0 {
-        return;
+        Error::new(
+            std::io::ErrorKind::InvalidData,
+            "header frame_info reserved bits zero 5 bits not actually zero",
+        );
     }
     if frame_header.frame_info.reserved_zero_8bits != 0 {
-        return;
+        Error::new(
+            std::io::ErrorKind::InvalidData,
+            "header frame_info reserved bits zero 8 bits not actually zero",
+        );
     }
     if frame_header.reserved_zero_8bits_1 != 0 {
-        return;
+        Error::new(
+            std::io::ErrorKind::InvalidData,
+            "header frame_info reserved bits zero 8 bits (second lot) not actually zero",
+        );
     }
     if frame_header.reserved_zero_8bits_2 != 0 {
-        return;
+        Error::new(
+            std::io::ErrorKind::InvalidData,
+            "header frame_info reserved bits zero 8 bits (third lot) not actually zero",
+        );
     }
     println!("frame_info: {:?}", frame_header.frame_info);
     let num_tiles = frame_header.get_num_tiles();
@@ -284,6 +301,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) {
         }
     }
     // todo: filler
+    Ok(())
 }
 
 fn parse_tile_data(
@@ -292,7 +310,6 @@ fn parse_tile_data(
     component_data: Vec<u8>,
     component_index: u8,
 ) {
-    // TODO: look these up based on chroma_format_idc
     let sub_w = if component_index == 0 {
         1
     } else {
@@ -377,8 +394,7 @@ fn read_variable_length_code(
     symbol_value
 }
 
-// TODO: make this return an error on failure
-fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
+fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error> {
     let frame_info = parse_frame_info(cursor);
     let reserved_zero_8bits_1 = cursor.read_u8().unwrap();
     let mut bitreader = BitReader::endian(cursor, bitstream_io::BigEndian);
@@ -417,14 +433,14 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
     let tile_info = parse_tile_info(&mut bitreader, &frame_info);
     let reserved_zero_8bits_2 = bitreader.read::<8, u8>().unwrap();
     bitreader.byte_align();
-    FrameHeader {
+    Ok(FrameHeader {
         frame_info,
         reserved_zero_8bits_1,
         colour_description,
         q_matrix,
         tile_info,
         reserved_zero_8bits_2,
-    }
+    })
 }
 
 fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
@@ -518,7 +534,7 @@ fn parse_tile_header(cursor: &mut Cursor<Vec<u8>>, num_components: u8) -> TileHe
     }
 }
 
-fn parse_metadata(cursor: &mut Cursor<Vec<u8>>) {
+fn parse_metadata(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     let metadata_size = cursor.read_u32::<BigEndian>().unwrap();
     let metadata_end_position = cursor.position() + metadata_size as u64;
     loop {
@@ -562,6 +578,7 @@ fn parse_metadata(cursor: &mut Cursor<Vec<u8>>) {
             break;
         }
     }
+    Ok(())
     // TODO: handle filler
 }
 
