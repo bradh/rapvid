@@ -135,9 +135,35 @@ impl From<u8> for ChromaFormat {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Profile {
+    Profile_422_10 = 33,
+    Profile_422_12 = 44,
+    Profile_444_10 = 55,
+    Profile_444_12 = 66,
+    Profile_4444_10 = 77,
+    Profile_4444_12 = 88,
+    Profile_400_10 = 99,
+}
+
+impl From<u8> for Profile {
+    fn from(value: u8) -> Self {
+        match value {
+            33u8 => Profile::Profile_422_10,
+            44u8 => Profile::Profile_422_12,
+            55u8 => Profile::Profile_444_10,
+            66u8 => Profile::Profile_444_12,
+            77u8 => Profile::Profile_4444_10,
+            88u8 => Profile::Profile_4444_12,
+            99u8 => Profile::Profile_400_10,
+            _ => unimplemented!("APV profile of {} is not valid", value),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct FrameInfo {
-    profile_idc: u8,
+    profile_idc: Profile,
     level_idc: u8,
     band_idc: u8,
     reserved_zero_5bits: u8,
@@ -255,7 +281,6 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) {
             cursor
                 .seek(SeekFrom::Current(remaining_bytes_in_tile as i64))
                 .unwrap();
-            panic!("should not be bytes left, found {remaining_bytes_in_tile}");
         }
     }
     // todo: filler
@@ -352,6 +377,7 @@ fn read_variable_length_code(
     symbol_value
 }
 
+// TODO: make this return an error on failure
 fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
     let frame_info = parse_frame_info(cursor);
     let reserved_zero_8bits_1 = cursor.read_u8().unwrap();
@@ -402,9 +428,10 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> FrameHeader {
 }
 
 fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
-    let profile_idc = cursor.read_u8().unwrap();
-    println!("profile level: {}", (profile_idc as f32) / 30.0);
+    let profile_idc: Profile = cursor.read_u8().unwrap().into();
+    println!("profile level: {profile_idc:?}");
     let level_idc = cursor.read_u8().unwrap();
+    println!("level: {}", (level_idc as f32) / 30.0);
     let temp = cursor.read_u8().unwrap();
     let band_idc = temp >> 5;
     let reserved_zero_5bits = temp & 0b11111;
