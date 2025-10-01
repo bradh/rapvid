@@ -2,10 +2,11 @@ use bitstream_io::BitRead;
 use bitstream_io::BitReader;
 use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
+use std::cmp::max;
+use std::cmp::min;
 use std::io::Error;
 use std::io::Seek;
 use std::io::SeekFrom;
-use std::ops::Div;
 use std::{
     fs,
     io::{Cursor, Read},
@@ -13,6 +14,58 @@ use std::{
 
 const MB_WIDTH: u32 = 16;
 const MB_HEIGHT: u32 = 16;
+
+/* We could move this to build.rs and generate at build time.
+
+fn generate_scan_order(blk_width: i16, blk_height: i16) -> Vec<i16> {
+    let mut pos = 0;
+    let mut zig_zag_scan = vec![0i16; (blk_height * blk_width) as usize];
+    pos += 1;
+    for line in 1..(blk_width + blk_height + 1) {
+        if line % 2 == 1 {
+            let mut x = min(line, blk_width - 1);
+            let mut y = max(0, line - (blk_width - 1));
+            while x >= 0 && y < blk_height {
+                zig_zag_scan[pos] = y * blk_width  + x;
+                pos += 1;
+                x -= 1;
+                y += 1;
+            }
+        } else {
+            let mut y = min(line, blk_height - 1);
+            let mut x = max(0, line - (blk_height - 1));
+            while y >= 0 && x < blk_width {
+                zig_zag_scan[pos] = y * blk_width + x;
+                pos += 1;
+                x += 1;
+                y -= 1;
+            }
+        }
+    }
+    println!("zigZagScan: {zig_zag_scan:?}");
+    zig_zag_scan
+}
+
+fn generate_inverse_scan(forward_scan: Vec<i16>) -> Vec<i16> {
+    let mut inverse_scan = vec![0i16; forward_scan.len()];
+    for pos in 0..inverse_scan.len() {
+        inverse_scan[forward_scan[pos] as usize] = pos as i16;
+    }
+    println!("inverse scan: {inverse_scan:?}");
+    inverse_scan
+}
+
+ */
+const SCAN_ORDER: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+const INVERSE_SCAN_ORDER: [u8; 64] = [
+    0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42, 3, 8, 12, 17, 25, 30, 41, 43, 9, 11,
+    18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60, 21, 34,
+    37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
+];
 
 #[derive(Parser)]
 struct Cli {
@@ -115,6 +168,14 @@ impl ChromaFormat {
         }
     }
 
+    fn mb_width_c(&self) -> u32 {
+        MB_WIDTH / self.sub_width_c()
+    }
+
+    fn mb_height_c(&self) -> u32 {
+        MB_HEIGHT / self.sub_height_c()
+    }
+
     fn num_comps(&self) -> u8 {
         match self {
             ChromaFormat::Mono => 1,
@@ -177,6 +238,48 @@ struct FrameInfo {
     reserved_zero_8bits: u8,
 }
 
+impl FrameInfo {
+    fn get_frame_width_in_samples_y(&self) -> u32 {
+        self.frame_width
+    }
+
+    fn get_frame_height_in_samples_y(&self) -> u32 {
+        self.frame_height
+    }
+
+    fn get_frame_width_in_mbs_y(&self) -> u32 {
+        (self.get_frame_width_in_samples_y() + MB_WIDTH - 1) / MB_WIDTH
+    }
+
+    fn get_frame_height_in_mbs_y(&self) -> u32 {
+        (self.get_frame_height_in_samples_y() + MB_HEIGHT - 1) / MB_HEIGHT
+    }
+
+    fn get_frame_width_in_samples_c(&self) -> u32 {
+        self.get_frame_width_in_samples_y() / self.chroma_format_idc.sub_width_c()
+    }
+
+    fn get_frame_height_in_samples_c(&self) -> u32 {
+        self.get_frame_height_in_samples_y() / self.chroma_format_idc.sub_height_c()
+    }
+
+    fn get_frame_size_in_mbs_y(&self) -> u32 {
+        self.get_frame_width_in_mbs_y() * self.get_frame_height_in_mbs_y()
+    }
+
+    fn get_frame_size_im_sample_y(&self) -> u32 {
+        self.get_frame_width_in_samples_y() * self.get_frame_height_in_samples_y()
+    }
+
+    fn get_bit_depth(&self) -> u8 {
+        self.bit_depth_minus8 + 8
+    }
+
+    fn get_qp_bd_offset(&self) -> u8 {
+        self.bit_depth_minus8 * 6
+    }
+}
+
 #[derive(Debug)]
 struct ColourDescription {
     color_primaries: u8,
@@ -194,6 +297,11 @@ struct QuantisationMatrix {
 struct TileInfo {
     tile_width_in_mbs: u32,
     tile_height_in_mbs: u32,
+    num_tiles: u32,
+    col_starts: Vec<u32>,
+    tile_cols: u32,
+    row_starts: Vec<u32>,
+    tile_rows: u32,
 }
 
 #[derive(Debug)]
@@ -207,14 +315,6 @@ struct FrameHeader {
 }
 
 impl FrameHeader {
-    fn get_num_tiles(&self) -> u32 {
-        let tile_width = self.tile_info.tile_width_in_mbs * MB_WIDTH;
-        let tile_height = self.tile_info.tile_height_in_mbs * MB_HEIGHT;
-        let tile_cols = self.frame_info.frame_width.div_ceil(tile_width);
-        let tile_rows = self.frame_info.frame_height.div_ceil(tile_height);
-        tile_cols * tile_rows
-    }
-
     fn get_num_components(&self) -> u8 {
         self.frame_info.chroma_format_idc.num_comps()
     }
@@ -270,27 +370,29 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             "header frame_info reserved bits zero 8 bits (third lot) not actually zero",
         );
     }
-    println!("frame_info: {:?}", frame_header.frame_info);
-    let num_tiles = frame_header.get_num_tiles();
-    println!("num_tiles: {num_tiles}");
+    println!("\tframe_info: {:?}", frame_header.frame_info);
+    println!("\tnum_tiles: {:?}", frame_header.tile_info.num_tiles);
     let num_components = frame_header.get_num_components();
-    println!("num_components: {num_components}");
-    for _ in 0..num_tiles {
+    println!("\tnum_components: {num_components}");
+    for tile_index in 0..frame_header.tile_info.num_tiles {
         let tile_size = cursor.read_u32::<BigEndian>().unwrap();
         // println!("tile_size: {tile_size}");
         let initial_position = cursor.position();
         let tile_header = parse_tile_header(cursor, num_components);
         // println!("tile_header: {:?}", tile_header);
 
+        let mut trans_coeff = Vec::<Vec<i32>>::with_capacity(num_components as usize);
         for component_index in 0..num_components {
             let component_data_len = tile_header.tile_data_size[component_index as usize];
             let mut component_data: Vec<u8> = vec![0; component_data_len as usize];
             cursor.read_exact(&mut component_data).unwrap();
             parse_tile_data(
+                &frame_header.frame_info,
                 &frame_header.tile_info,
-                &frame_header.frame_info.chroma_format_idc,
                 component_data,
+                tile_index,
                 component_index,
+                // &mut trans_coeff,
             );
         }
         let remaining_bytes_in_tile = initial_position + tile_size as u64 - cursor.position();
@@ -304,11 +406,78 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     Ok(())
 }
 
+struct ParseState {
+    prev_dc: i32,
+    prev_dc_diff: i32,
+    prev_1st_ac_level: i32,
+}
+
+impl ParseState {
+    fn new() -> ParseState {
+        ParseState {
+            prev_dc: 0,
+            prev_dc_diff: 20,
+            prev_1st_ac_level: 0,
+        }
+    }
+}
 fn parse_tile_data(
+    frame_info: &FrameInfo,
     tile_info: &TileInfo,
-    chroma_format: &ChromaFormat,
     component_data: Vec<u8>,
+    tile_index: u32,
     component_index: u8,
+    // trans_coeff: &mut Vec<Vec<i32>>,
+) {
+    let column_index = (tile_index % tile_info.tile_cols) as usize;
+    let x0 = tile_info.col_starts.get(column_index).unwrap();
+    let row_index = (tile_index / tile_info.tile_cols) as usize;
+    let y0 = tile_info.row_starts.get(row_index).unwrap();
+    let num_mb_cols_in_tile = (tile_info
+        .col_starts
+        .get((tile_index % tile_info.tile_cols + 1) as usize)
+        .unwrap()
+        - tile_info
+            .col_starts
+            .get((tile_index / tile_info.tile_cols) as usize)
+            .unwrap())
+        / MB_WIDTH;
+    let num_mb_rows_in_tile = (tile_info
+        .row_starts
+        .get((tile_index / tile_info.tile_cols + 1) as usize)
+        .unwrap()
+        - tile_info
+            .row_starts
+            .get((tile_index / tile_info.tile_rows) as usize)
+            .unwrap())
+        / MB_HEIGHT;
+    let num_mbs_in_tile = num_mb_cols_in_tile * num_mb_rows_in_tile;
+    let cursor = Cursor::new(component_data);
+    let mut bitreader = BitReader::endian(cursor, bitstream_io::BigEndian);
+    let mut parse_state = ParseState::new();
+    for i in 0..num_mbs_in_tile {
+        let x_mb = x0 + ((i % num_mb_cols_in_tile) * MB_WIDTH);
+        let y_mb = y0 + ((i / num_mb_cols_in_tile) * MB_HEIGHT);
+        macroblock_layer(
+            x_mb,
+            y_mb,
+            &frame_info.chroma_format_idc,
+            component_index,
+            &mut bitreader,
+            &mut parse_state,
+            // &trans_coeff,
+        );
+    }
+}
+
+fn macroblock_layer(
+    x_mb: u32,
+    y_mb: u32,
+    chroma_format: &ChromaFormat,
+    component_index: u8,
+    bitreader: &mut BitReader<Cursor<Vec<u8>>, bitstream_io::BigEndian>,
+    parse_state: &mut ParseState,
+    // trans_coeff: &Vec<Vec<i32>>,
 ) {
     let sub_w = if component_index == 0 {
         1
@@ -320,43 +489,103 @@ fn parse_tile_data(
     } else {
         chroma_format.sub_height_c()
     };
-    let block_w = MB_WIDTH.div(sub_w);
-    let block_h = MB_HEIGHT.div(sub_h);
-    let cursor = Cursor::new(component_data);
-    let mut bitreader = BitReader::endian(cursor, bitstream_io::BigEndian);
-    for _mb_row in 0..tile_info.tile_height_in_mbs {
-        for _mb_col in 0..tile_info.tile_width_in_mbs {
-            let k_param_dc = 5u8; // Why?
-            let _k_param_ac = 0u8; // Why?
-            let _prev_dc = 0;
-            let _prev_dc_diff = 20;
-            let _prev_1st_ac_level = 0;
-            for _y in (0..block_h).step_by(8) {
-                for _x in (0..block_w).step_by(8) {
-                    let symbol = read_variable_length_code(&mut bitreader, k_param_dc);
-                    // println!("symbol: {symbol}");
-                    let sign_dc_coeff_diff = if symbol != 0 {
-                        bitreader.read_bit().unwrap()
-                    } else {
-                        false
-                    };
-                    let dc_diff: i32 = if sign_dc_coeff_diff { -symbol } else { symbol };
-                    let k_param_dc = if symbol > 0 {
-                        (symbol >> 1).clamp(0, 5)
-                    } else {
-                        0
-                    };
-                    // println!("abs_dc_diff:{symbol}, dc_diff: {dc_diff}, kparam_dc: {k_param_dc}");
-                    /*
-                    TransCoeff[cIdx][xMb // subW + x][yMb // subH + y] = PrevDC + abs_dc_coeff_diff * (1 - 2*sign_dc_coeff_diff)
-                    PrevDC = TransCoeff[cIdx][xMb // subW + x][yMb // subH + y]
-                    PrevDcDiff = abs_dc_coeff_diff
-                    ac_coeff_coding(xMb // subW + x, yMb // subH + y, log2(TrSize), log2(TrSize), cIdx)
-                    */
-                }
+    let blk_width = if component_index == 0 {
+        MB_WIDTH
+    } else {
+        chroma_format.mb_width_c()
+    };
+    let blk_height = if component_index == 0 {
+        MB_HEIGHT
+    } else {
+        chroma_format.mb_height_c()
+    };
+    let tr_size = 8;
+    for y in (0..blk_height).step_by(tr_size) {
+        for x in (0..blk_width).step_by(tr_size) {
+            let abs_dc_coeff_diff = read_variable_length_code(
+                bitreader,
+                clip(0u8, 5u8, (parse_state.prev_dc_diff >> 1) as u8),
+            );
+            // println!("abs_dc_coeff_diff: {abs_dc_coeff_diff}");
+            let sign_dc_coeff_diff = if abs_dc_coeff_diff != 0 {
+                bitreader.read_bit().unwrap()
+            } else {
+                false
+            };
+            let dc = if sign_dc_coeff_diff {
+                -1 * (parse_state.prev_dc + abs_dc_coeff_diff)
+            } else {
+                parse_state.prev_dc + abs_dc_coeff_diff
+            };
+            // TODO
+            // trans_coeff[component_index][x_mb / (sub_w + x)][y_mb / (sub_h + y)] = dc;
+            parse_state.prev_dc = dc;
+            parse_state.prev_dc_diff = abs_dc_coeff_diff;
+            ac_coeff_coding(
+                x_mb / sub_w + x,
+                y_mb / sub_h + y,
+                3,
+                3,
+                component_index,
+                bitreader,
+                parse_state,
+            );
+        }
+    }
+}
+
+fn ac_coeff_coding(
+    x0: u32,
+    y0: u32,
+    log2_blk_width: i32,
+    log2_blk_height: i32,
+    component_index: u8,
+    bitreader: &mut BitReader<Cursor<Vec<u8>>, bitstream_io::BigEndian>,
+    parse_state: &mut ParseState,
+) {
+    let mut scan_pos = 1;
+    let mut first_ac = true;
+    let mut prev_level = parse_state.prev_1st_ac_level;
+    let mut prev_run = 0i32;
+    while scan_pos < (1 << (log2_blk_width + log2_blk_height)) {
+        let coeff_zero_run = read_variable_length_code(bitreader, clip(0, 2, prev_run >> 2) as u8);
+        // println!("coeff_zero_run: {coeff_zero_run:?}");
+        for _ in 0..coeff_zero_run {
+            let blk_pos = SCAN_ORDER[scan_pos];
+            let x_c = blk_pos & ((1 << log2_blk_width) - 1);
+            let y_c = blk_pos >> log2_blk_width;
+            // TODO
+            // trans_coeff[component_index][x0 + x_c][y0 + y_c] = 0
+            scan_pos += 1;
+        }
+        prev_run = coeff_zero_run;
+        if scan_pos < (1 << (log2_blk_width + log2_blk_height)) {
+            let abs_ac_coeff_minus_1 =
+                read_variable_length_code(bitreader, clip(0, 4, prev_level >> 2) as u8);
+            let sign_ac_coeff = bitreader.read_bit().unwrap();
+            let level = if sign_ac_coeff {
+                -1 * (abs_ac_coeff_minus_1 + 1)
+            } else {
+                abs_ac_coeff_minus_1 + 1
+            };
+            // println!("level: {level}");
+            let blk_pos = SCAN_ORDER[scan_pos];
+            let x_c = blk_pos & ((1 << log2_blk_width) - 1);
+            let y_c = blk_pos >> log2_blk_width;
+            // TODO
+            // trans_coeff[component_index][x0 + x_c][y0 + y_c] = level
+            scan_pos += 1;
+            prev_level = abs_ac_coeff_minus_1 + 1;
+            if first_ac {
+                first_ac = false;
+                parse_state.prev_1st_ac_level = prev_level;
             }
         }
     }
+}
+
+fn clip<T: Ord>(lower_bound: T, upper_bound: T, value: T) -> T {
+    max(lower_bound, min::<T>(value, upper_bound))
 }
 
 fn read_variable_length_code(
@@ -365,7 +594,8 @@ fn read_variable_length_code(
 ) -> i32 {
     let mut k: u32 = k_param as u32;
     let mut symbol_value = 0i32;
-    let parse_exp_golomb;
+    let mut parse_exp_golomb: bool = true;
+
     if bitreader.read_bit().unwrap() {
         parse_exp_golomb = false;
     } else {
@@ -414,7 +644,7 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
         None
     };
     let use_q_matrix = bitreader.read_bit().unwrap();
-    println!("use_q_matrix: {use_q_matrix}");
+    println!("\tuse_q_matrix: {use_q_matrix}");
     let q_matrix = if use_q_matrix {
         let mut matrices = Vec::with_capacity(frame_info.chroma_format_idc.num_comps().into());
         for _i in 0..frame_info.chroma_format_idc.num_comps() {
@@ -445,15 +675,15 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
 
 fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
     let profile_idc: Profile = cursor.read_u8().unwrap().into();
-    println!("profile level: {profile_idc:?}");
+    println!("\tprofile level: {profile_idc:?}");
     let level_idc = cursor.read_u8().unwrap();
-    println!("level: {}", (level_idc as f32) / 30.0);
+    println!("\tlevel: {}", (level_idc as f32) / 30.0);
     let temp = cursor.read_u8().unwrap();
     let band_idc = temp >> 5;
     let reserved_zero_5bits = temp & 0b11111;
     let frame_width = cursor.read_u24::<BigEndian>().unwrap();
     let frame_height = cursor.read_u24::<BigEndian>().unwrap();
-    println!("frame_width: {frame_width}, frame_height: {frame_height}");
+    println!("\tframe_width: {frame_width}, frame_height: {frame_height}");
     let temp = cursor.read_u8().unwrap();
     let chroma_format_idc: ChromaFormat = (temp >> 4).into();
     let bit_depth_minus8 = temp & 0b1111;
@@ -479,10 +709,26 @@ fn parse_tile_info(
 ) -> TileInfo {
     let tile_width_in_mbs = bitreader.read::<20, u32>().unwrap();
     let tile_height_in_mbs = bitreader.read::<20, u32>().unwrap();
-    let tile_width = tile_width_in_mbs * MB_WIDTH;
-    let tile_height = tile_height_in_mbs * MB_HEIGHT;
-    let tile_cols = frame_info.frame_width.div_ceil(tile_width);
-    let tile_rows = frame_info.frame_height.div_ceil(tile_height);
+    let mut start_mb = 0;
+    let mut i = 0;
+    let mut col_starts = vec![];
+    while start_mb < frame_info.get_frame_width_in_mbs_y() {
+        col_starts.push(start_mb * MB_WIDTH);
+        start_mb += tile_width_in_mbs;
+        i += 1;
+    }
+    col_starts.push(frame_info.get_frame_width_in_mbs_y() * MB_WIDTH);
+    let tile_cols = i;
+    i = 0;
+    start_mb = 0;
+    let mut row_starts = vec![];
+    while start_mb < frame_info.get_frame_height_in_mbs_y() {
+        row_starts.push(start_mb * MB_HEIGHT);
+        start_mb += tile_width_in_mbs;
+        i += 1;
+    }
+    row_starts.push(frame_info.get_frame_height_in_mbs_y() * MB_HEIGHT);
+    let tile_rows = i;
     let num_tiles: u32 = tile_cols * tile_rows;
     let tile_size_present_in_fh_flag = bitreader.read_bit().unwrap();
     if tile_size_present_in_fh_flag {
@@ -492,10 +738,17 @@ fn parse_tile_info(
             // println!("tile_size_in_fh: {tile_size_in_fh}");
         }
     }
-    TileInfo {
+    let tile_info = TileInfo {
         tile_width_in_mbs,
         tile_height_in_mbs,
-    }
+        num_tiles,
+        col_starts,
+        tile_cols,
+        row_starts,
+        tile_rows,
+    };
+    println!("\ttile_info: {tile_info:?}");
+    tile_info
 }
 
 #[derive(Debug)]
@@ -587,5 +840,5 @@ fn parse_metadata_user_defined(cursor: &mut Cursor<Vec<u8>>, payload_size: u32) 
     cursor.read_exact(&mut uuid).unwrap();
     let mut user_defined_data_payload: Vec<u8> = vec![0; (payload_size - 16) as usize];
     cursor.read_exact(&mut user_defined_data_payload).unwrap();
-    println!("user defined metadata: {uuid:02x?}, payload: {user_defined_data_payload:02x?}");
+    println!("\tuser defined metadata: {uuid:02x?}, payload: {user_defined_data_payload:02x?}");
 }
