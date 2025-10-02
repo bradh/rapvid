@@ -14,6 +14,7 @@ use std::{
 
 const MB_WIDTH: u32 = 16;
 const MB_HEIGHT: u32 = 16;
+const TR_SIZE: u32 = 8;
 
 /* We could move this to build.rs and generate at build time.
 
@@ -403,6 +404,31 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
         }
     }
     // todo: filler
+    let result_luma = Vec::<i16>::with_capacity((frame_header.frame_info.frame_height * frame_header.frame_info.frame_width) as usize);
+    for y_mb in (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize) {
+        for x_mb in (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize) {
+            // process luma macroblock
+            let num_blk_x = MB_WIDTH / TR_SIZE;
+            let num_blk_y = MB_HEIGHT / TR_SIZE;
+            for y_blk in (0..num_blk_y).step_by(TR_SIZE as usize) {
+                for x_blk in (0..num_blk_x).step_by(TR_SIZE as usize) {
+                    // TODO: process block, update result_luma per section 6.3
+                    let n_blk_w = TR_SIZE;
+                    let n_blk_h = TR_SIZE;
+                    // TODO: calculate real Qp[cIdx] value once we have quantization
+                    let qp = 16 + frame_header.frame_info.get_qp_bd_offset();
+                    // TODO: scale transform coefficients
+                    // See 6.3.1
+                    // TODO: reconstruct samples
+                    // See 6.3.2
+                    // calculate bdShift
+                    let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
+                    // TODO: modify reconstructed samples r[x][y]
+                    // see equation just above 6.3.1
+                }
+            }
+        }
+    }
     Ok(())
 }
 
