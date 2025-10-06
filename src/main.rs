@@ -310,7 +310,7 @@ struct FrameHeader {
     frame_info: FrameInfo,
     reserved_zero_8bits_1: u8,
     colour_description: Option<ColourDescription>,
-    q_matrix: Option<QuantisationMatrix>,
+    q_matrix: QuantisationMatrix,
     tile_info: TileInfo,
     reserved_zero_8bits_2: u8,
 }
@@ -380,7 +380,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
         // println!("tile_size: {tile_size}");
         let initial_position = cursor.position();
         let tile_header = parse_tile_header(cursor, num_components);
-        // println!("tile_header: {:?}", tile_header);
+        println!("tile_header: {:?}", tile_header);
 
         let mut trans_coeff = Vec::<Vec<i32>>::with_capacity(num_components as usize);
         for component_index in 0..num_components {
@@ -393,6 +393,8 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                 component_data,
                 tile_index,
                 component_index,
+                &frame_header.q_matrix,
+                &tile_header,
                 // &mut trans_coeff,
             );
         }
@@ -404,9 +406,15 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
         }
     }
     // todo: filler
-    let result_luma = Vec::<i16>::with_capacity((frame_header.frame_info.frame_height * frame_header.frame_info.frame_width) as usize);
-    for y_mb in (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize) {
-        for x_mb in (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize) {
+    let result_luma = Vec::<i16>::with_capacity(
+        (frame_header.frame_info.frame_height * frame_header.frame_info.frame_width) as usize,
+    );
+    for y_mb in
+        (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
+    {
+        for x_mb in
+            (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize)
+        {
             // process luma macroblock
             let num_blk_x = MB_WIDTH / TR_SIZE;
             let num_blk_y = MB_HEIGHT / TR_SIZE;
@@ -453,6 +461,8 @@ fn parse_tile_data(
     component_data: Vec<u8>,
     tile_index: u32,
     component_index: u8,
+    q_matrix: &QuantisationMatrix,
+    tile_header: &TileHeader,
     // trans_coeff: &mut Vec<Vec<i32>>,
 ) {
     let column_index = (tile_index % tile_info.tile_cols) as usize;
@@ -491,6 +501,9 @@ fn parse_tile_data(
             component_index,
             &mut bitreader,
             &mut parse_state,
+            frame_info,
+            q_matrix,
+            tile_header,
             // &trans_coeff,
         );
     }
@@ -503,6 +516,9 @@ fn macroblock_layer(
     component_index: u8,
     bitreader: &mut BitReader<Cursor<Vec<u8>>, bitstream_io::BigEndian>,
     parse_state: &mut ParseState,
+    frame_info: &FrameInfo,
+    q_matrix: &QuantisationMatrix,
+    tile_header: &TileHeader,
     // trans_coeff: &Vec<Vec<i32>>,
 ) {
     let sub_w = if component_index == 0 {
@@ -525,9 +541,13 @@ fn macroblock_layer(
     } else {
         chroma_format.mb_height_c()
     };
-    let tr_size = 8;
-    for y in (0..blk_height).step_by(tr_size) {
-        for x in (0..blk_width).step_by(tr_size) {
+    let level_scale = [40, 45, 51, 57, 64, 71];
+    let bd_shift = frame_info.get_bit_depth() - 2;
+    println!("bd_shift: {bd_shift}");
+    let qp = tile_header.tile_qp[component_index as usize];
+    println!("qp: {qp}, q_matrix: {:?}, level_scale: {:?}, product: {:?}", q_matrix.matrices[0][0][0], level_scale[0], q_matrix.matrices[0][0][0] as i32 * level_scale[0] as i32);
+    for y in (0..blk_height).step_by(TR_SIZE as usize) {
+        for x in (0..blk_width).step_by(TR_SIZE as usize) {
             let abs_dc_coeff_diff = read_variable_length_code(
                 bitreader,
                 clip(0u8, 5u8, (parse_state.prev_dc_diff >> 1) as u8),
@@ -539,10 +559,13 @@ fn macroblock_layer(
                 false
             };
             let dc = if sign_dc_coeff_diff {
-                -1 * (parse_state.prev_dc + abs_dc_coeff_diff)
+                parse_state.prev_dc - abs_dc_coeff_diff
             } else {
                 parse_state.prev_dc + abs_dc_coeff_diff
             };
+            println!("dc: {dc:?}");
+            let scaled_dc = ((dc * q_matrix.matrices[component_index as usize][0][0] as i32 * level_scale[(qp % 6) as usize] as i32) << (qp / 6)) + (1 << (bd_shift - 1)) >> bd_shift;
+            println!("scaled_dc: {scaled_dc}"); 
             // TODO
             // trans_coeff[component_index][x_mb / (sub_w + x)][y_mb / (sub_h + y)] = dc;
             parse_state.prev_dc = dc;
@@ -550,11 +573,12 @@ fn macroblock_layer(
             ac_coeff_coding(
                 x_mb / sub_w + x,
                 y_mb / sub_h + y,
-                3,
-                3,
                 component_index,
                 bitreader,
                 parse_state,
+                bd_shift,
+                q_matrix,
+                qp,
             );
         }
     }
@@ -563,29 +587,32 @@ fn macroblock_layer(
 fn ac_coeff_coding(
     x0: u32,
     y0: u32,
-    log2_blk_width: i32,
-    log2_blk_height: i32,
     component_index: u8,
     bitreader: &mut BitReader<Cursor<Vec<u8>>, bitstream_io::BigEndian>,
     parse_state: &mut ParseState,
+    bd_shift: u8,
+    q_matrix: &QuantisationMatrix,
+    qp: u8,
 ) {
     let mut scan_pos = 1;
     let mut first_ac = true;
     let mut prev_level = parse_state.prev_1st_ac_level;
     let mut prev_run = 0i32;
-    while scan_pos < (1 << (log2_blk_width + log2_blk_height)) {
+    let level_scale = [40, 45, 51, 57, 64, 71];
+    while scan_pos < (1 << 6) {
         let coeff_zero_run = read_variable_length_code(bitreader, clip(0, 2, prev_run >> 2) as u8);
         // println!("coeff_zero_run: {coeff_zero_run:?}");
         for _ in 0..coeff_zero_run {
             let blk_pos = SCAN_ORDER[scan_pos];
-            let x_c = blk_pos & ((1 << log2_blk_width) - 1);
-            let y_c = blk_pos >> log2_blk_width;
+            let x_c = (blk_pos & 7) as u32;
+            let y_c = (blk_pos >> 3) as u32;
+            println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: 0", x0 + x_c, y0 + y_c);
             // TODO
             // trans_coeff[component_index][x0 + x_c][y0 + y_c] = 0
             scan_pos += 1;
         }
         prev_run = coeff_zero_run;
-        if scan_pos < (1 << (log2_blk_width + log2_blk_height)) {
+        if scan_pos < (1 << 6) {
             let abs_ac_coeff_minus_1 =
                 read_variable_length_code(bitreader, clip(0, 4, prev_level >> 2) as u8);
             let sign_ac_coeff = bitreader.read_bit().unwrap();
@@ -596,10 +623,13 @@ fn ac_coeff_coding(
             };
             // println!("level: {level}");
             let blk_pos = SCAN_ORDER[scan_pos];
-            let x_c = blk_pos & ((1 << log2_blk_width) - 1);
-            let y_c = blk_pos >> log2_blk_width;
+            let x_c = (blk_pos & 7) as u32;
+            let y_c = (blk_pos >> 3) as u32;
             // TODO
             // trans_coeff[component_index][x0 + x_c][y0 + y_c] = level
+            println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: {level}", x0 + x_c, y0 + y_c);
+            let scaled_level = ((level * q_matrix.matrices[component_index as usize][0][0] as i32 * level_scale[(qp % 6) as usize] as i32) << (qp / 6)) + (1 << (bd_shift - 1)) >> bd_shift;
+            println!("scaled_level: {scaled_level}");
             scan_pos += 1;
             prev_level = abs_ac_coeff_minus_1 + 1;
             if first_ac {
@@ -671,21 +701,21 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
     };
     let use_q_matrix = bitreader.read_bit().unwrap();
     println!("\tuse_q_matrix: {use_q_matrix}");
-    let q_matrix = if use_q_matrix {
-        let mut matrices = Vec::with_capacity(frame_info.chroma_format_idc.num_comps().into());
-        for _i in 0..frame_info.chroma_format_idc.num_comps() {
-            let mut matrix: [[u8; 8]; 8] = [[0u8; 8]; 8];
-            for y in 0..8 {
-                for x in 0..8 {
+    let mut matrices = Vec::with_capacity(frame_info.chroma_format_idc.num_comps().into());
+    for _i in 0..frame_info.chroma_format_idc.num_comps() {
+        let mut matrix: [[u8; 8]; 8] = [[0u8; 8]; 8];
+        for y in 0..8 {
+            for x in 0..8 {
+                if use_q_matrix {
                     matrix[x][y] = bitreader.read::<8, u8>().unwrap();
+                } else {
+                    matrix[x][y] = 16u8;
                 }
             }
             matrices.push(matrix);
         }
-        Some(QuantisationMatrix { matrices })
-    } else {
-        None
-    };
+    }
+    let q_matrix = QuantisationMatrix { matrices };
     let tile_info = parse_tile_info(&mut bitreader, &frame_info);
     let reserved_zero_8bits_2 = bitreader.read::<8, u8>().unwrap();
     bitreader.byte_align();
