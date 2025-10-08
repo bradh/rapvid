@@ -62,11 +62,16 @@ const SCAN_ORDER: [u8; 64] = [
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
+
+/*
 const INVERSE_SCAN_ORDER: [u8; 64] = [
     0, 1, 5, 6, 14, 15, 27, 28, 2, 4, 7, 13, 16, 26, 29, 42, 3, 8, 12, 17, 25, 30, 41, 43, 9, 11,
     18, 24, 31, 40, 44, 53, 10, 19, 23, 32, 39, 45, 52, 54, 20, 22, 33, 38, 46, 51, 55, 60, 21, 34,
     37, 47, 50, 56, 59, 61, 35, 36, 48, 49, 57, 58, 62, 63,
 ];
+*/
+
+const LEVEL_SCALE: [u8; 6] = [40, 45, 51, 57, 64, 71];
 
 #[derive(Parser)]
 struct Cli {
@@ -375,36 +380,45 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     println!("\tnum_tiles: {:?}", frame_header.tile_info.num_tiles);
     let num_components = frame_header.get_num_components();
     println!("\tnum_components: {num_components}");
-    for tile_index in 0..frame_header.tile_info.num_tiles {
-        let tile_size = cursor.read_u32::<BigEndian>().unwrap();
-        // println!("tile_size: {tile_size}");
-        let initial_position = cursor.position();
-        let tile_header = parse_tile_header(cursor, num_components);
-        println!("tile_header: {:?}", tile_header);
+    let mut trans_coeff = vec![
+        vec![
+            vec![0i16; frame_header.frame_info.frame_height as usize];
+            frame_header.frame_info.frame_width as usize
+        ];
+        num_components as usize
+    ];
+    // TODO: fix this
+    assert!(frame_header.tile_info.num_tiles == 1);
+    let tile_index = 0;
+    // for tile_index in 0..frame_header.tile_info.num_tiles {
+    let tile_size = cursor.read_u32::<BigEndian>().unwrap();
+    // println!("tile_size: {tile_size}");
+    let initial_position = cursor.position();
+    let tile_header = parse_tile_header(cursor, num_components);
+    println!("tile_header: {:?}", tile_header);
 
-        let mut trans_coeff = Vec::<Vec<i32>>::with_capacity(num_components as usize);
-        for component_index in 0..num_components {
-            let component_data_len = tile_header.tile_data_size[component_index as usize];
-            let mut component_data: Vec<u8> = vec![0; component_data_len as usize];
-            cursor.read_exact(&mut component_data).unwrap();
-            parse_tile_data(
-                &frame_header.frame_info,
-                &frame_header.tile_info,
-                component_data,
-                tile_index,
-                component_index,
-                &frame_header.q_matrix,
-                &tile_header,
-                // &mut trans_coeff,
-            );
-        }
-        let remaining_bytes_in_tile = initial_position + tile_size as u64 - cursor.position();
-        if remaining_bytes_in_tile != 0 {
-            cursor
-                .seek(SeekFrom::Current(remaining_bytes_in_tile as i64))
-                .unwrap();
-        }
+    for component_index in 0..num_components {
+        let component_data_len = tile_header.tile_data_size[component_index as usize];
+        let mut component_data: Vec<u8> = vec![0; component_data_len as usize];
+        cursor.read_exact(&mut component_data).unwrap();
+        parse_tile_data(
+            &frame_header.frame_info,
+            &frame_header.tile_info,
+            component_data,
+            tile_index,
+            component_index,
+            &frame_header.q_matrix,
+            &tile_header,
+            &mut trans_coeff,
+        );
     }
+    let remaining_bytes_in_tile = initial_position + tile_size as u64 - cursor.position();
+    if remaining_bytes_in_tile != 0 {
+        cursor
+            .seek(SeekFrom::Current(remaining_bytes_in_tile as i64))
+            .unwrap();
+    }
+    // }
     // todo: filler
     let result_luma = Vec::<i16>::with_capacity(
         (frame_header.frame_info.frame_height * frame_header.frame_info.frame_width) as usize,
@@ -418,19 +432,38 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             // process luma macroblock
             let num_blk_x = MB_WIDTH / TR_SIZE;
             let num_blk_y = MB_HEIGHT / TR_SIZE;
+            let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
+            // println!("bd_shift: {bd_shift}");
+            let qp = tile_header.tile_qp[0 as usize];
             for y_blk in (0..num_blk_y).step_by(TR_SIZE as usize) {
                 for x_blk in (0..num_blk_x).step_by(TR_SIZE as usize) {
-                    // TODO: process block, update result_luma per section 6.3
-                    let n_blk_w = TR_SIZE;
-                    let n_blk_h = TR_SIZE;
-                    // TODO: calculate real Qp[cIdx] value once we have quantization
-                    let qp = 16 + frame_header.frame_info.get_qp_bd_offset();
-                    // TODO: scale transform coefficients
-                    // See 6.3.1
+                    let x_blk_y = (x_mb + x_blk) as usize;
+                    let y_blk_y = (y_mb + y_blk) as usize;
+                    // scale transform coefficients per RFC section 6.3.1
+                    let mut scaled_trans_coeff =
+                        vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
+                    for y in 0..TR_SIZE {
+                        for x in 0..TR_SIZE {
+                            scaled_trans_coeff[x as usize][y as usize] =
+                                (((trans_coeff[0][x_blk_y + x as usize][y_blk_y + y as usize]
+                                    as i32
+                                    * frame_header.q_matrix.matrices[0][x as usize][y as usize]
+                                        as i32
+                                    * LEVEL_SCALE[(qp % 6) as usize] as i32)
+                                    << (qp / 6))
+                                    + (1 << (bd_shift - 1))
+                                    >> bd_shift) as i16;
+                            println!(
+                                "scaled trans coeff for [{x},{y}] = {:?}, coef: {:?}",
+                                scaled_trans_coeff[x as usize][y as usize],
+                                trans_coeff[0][x_blk_y + x as usize][y_blk_y + y as usize]
+                            );
+                        }
+                    }
                     // TODO: reconstruct samples
                     // See 6.3.2
                     // calculate bdShift
-                    let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
+                    // let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
                     // TODO: modify reconstructed samples r[x][y]
                     // see equation just above 6.3.1
                 }
@@ -463,7 +496,7 @@ fn parse_tile_data(
     component_index: u8,
     q_matrix: &QuantisationMatrix,
     tile_header: &TileHeader,
-    // trans_coeff: &mut Vec<Vec<i32>>,
+    mut trans_coeff: &mut Vec<Vec<Vec<i16>>>,
 ) {
     let column_index = (tile_index % tile_info.tile_cols) as usize;
     let x0 = tile_info.col_starts.get(column_index).unwrap();
@@ -504,7 +537,7 @@ fn parse_tile_data(
             frame_info,
             q_matrix,
             tile_header,
-            // &trans_coeff,
+            &mut trans_coeff,
         );
     }
 }
@@ -519,7 +552,7 @@ fn macroblock_layer(
     frame_info: &FrameInfo,
     q_matrix: &QuantisationMatrix,
     tile_header: &TileHeader,
-    // trans_coeff: &Vec<Vec<i32>>,
+    trans_coeff: &mut Vec<Vec<Vec<i16>>>,
 ) {
     let sub_w = if component_index == 0 {
         1
@@ -541,11 +574,10 @@ fn macroblock_layer(
     } else {
         chroma_format.mb_height_c()
     };
-    let level_scale = [40, 45, 51, 57, 64, 71];
     let bd_shift = frame_info.get_bit_depth() - 2;
-    println!("bd_shift: {bd_shift}");
+    // println!("bd_shift: {bd_shift}");
     let qp = tile_header.tile_qp[component_index as usize];
-    println!("qp: {qp}, q_matrix: {:?}, level_scale: {:?}, product: {:?}", q_matrix.matrices[0][0][0], level_scale[0], q_matrix.matrices[0][0][0] as i32 * level_scale[0] as i32);
+    // println!("qp: {qp}, q_matrix: {:?}, level_scale: {:?}, product: {:?}", q_matrix.matrices[0][0][0], level_scale[0], q_matrix.matrices[0][0][0] as i32 * level_scale[0] as i32);
     for y in (0..blk_height).step_by(TR_SIZE as usize) {
         for x in (0..blk_width).step_by(TR_SIZE as usize) {
             let abs_dc_coeff_diff = read_variable_length_code(
@@ -563,11 +595,12 @@ fn macroblock_layer(
             } else {
                 parse_state.prev_dc + abs_dc_coeff_diff
             };
-            println!("dc: {dc:?}");
-            let scaled_dc = ((dc * q_matrix.matrices[component_index as usize][0][0] as i32 * level_scale[(qp % 6) as usize] as i32) << (qp / 6)) + (1 << (bd_shift - 1)) >> bd_shift;
-            println!("scaled_dc: {scaled_dc}"); 
-            // TODO
-            // trans_coeff[component_index][x_mb / (sub_w + x)][y_mb / (sub_h + y)] = dc;
+            // println!("dc: {dc:?}");
+            // let scaled_dc = (((dc * q_matrix.matrices[component_index as usize][0][0] as i32 * level_scale[(qp % 6) as usize] as i32) << (qp / 6)) + (1 << (bd_shift - 1)) >> bd_shift) as i16;
+            // println!("scaled_dc: {scaled_dc}");
+            trans_coeff[component_index as usize][(x_mb / sub_w + x) as usize]
+                [(y_mb / sub_h + y) as usize] = dc as i16;
+            // println!("{component_index}, X: {:?}, Y: {:?}, dc={dc}", (x_mb / sub_w + x), (y_mb / sub_h + y));
             parse_state.prev_dc = dc;
             parse_state.prev_dc_diff = abs_dc_coeff_diff;
             ac_coeff_coding(
@@ -579,6 +612,7 @@ fn macroblock_layer(
                 bd_shift,
                 q_matrix,
                 qp,
+                trans_coeff,
             );
         }
     }
@@ -593,12 +627,12 @@ fn ac_coeff_coding(
     bd_shift: u8,
     q_matrix: &QuantisationMatrix,
     qp: u8,
+    trans_coeff: &mut Vec<Vec<Vec<i16>>>,
 ) {
     let mut scan_pos = 1;
     let mut first_ac = true;
     let mut prev_level = parse_state.prev_1st_ac_level;
     let mut prev_run = 0i32;
-    let level_scale = [40, 45, 51, 57, 64, 71];
     while scan_pos < (1 << 6) {
         let coeff_zero_run = read_variable_length_code(bitreader, clip(0, 2, prev_run >> 2) as u8);
         // println!("coeff_zero_run: {coeff_zero_run:?}");
@@ -606,9 +640,9 @@ fn ac_coeff_coding(
             let blk_pos = SCAN_ORDER[scan_pos];
             let x_c = (blk_pos & 7) as u32;
             let y_c = (blk_pos >> 3) as u32;
-            println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: 0", x0 + x_c, y0 + y_c);
-            // TODO
-            // trans_coeff[component_index][x0 + x_c][y0 + y_c] = 0
+            // println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: 0", x0 + x_c, y0 + y_c);
+            trans_coeff[component_index as usize][(x0 + x_c) as usize][(y0 + y_c) as usize] = 0;
+            println!("scaled_level for pixel {:?}: 0", y_c * TR_SIZE + x_c);
             scan_pos += 1;
         }
         prev_run = coeff_zero_run;
@@ -625,11 +659,19 @@ fn ac_coeff_coding(
             let blk_pos = SCAN_ORDER[scan_pos];
             let x_c = (blk_pos & 7) as u32;
             let y_c = (blk_pos >> 3) as u32;
-            // TODO
-            // trans_coeff[component_index][x0 + x_c][y0 + y_c] = level
-            println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: {level}", x0 + x_c, y0 + y_c);
-            let scaled_level = ((level * q_matrix.matrices[component_index as usize][0][0] as i32 * level_scale[(qp % 6) as usize] as i32) << (qp / 6)) + (1 << (bd_shift - 1)) >> bd_shift;
-            println!("scaled_level: {scaled_level}");
+            trans_coeff[component_index as usize][(x0 + x_c) as usize][(y0 + y_c) as usize] =
+                level as i16;
+            // println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: {level}", x0 + x_c, y0 + y_c);
+            let scaled_level = ((level
+                * q_matrix.matrices[component_index as usize][x_c as usize][y_c as usize] as i32
+                * LEVEL_SCALE[(qp % 6) as usize] as i32)
+                << (qp / 6))
+                + (1 << (bd_shift - 1))
+                >> bd_shift;
+            println!(
+                "scaled_level for pixel {:?}: {scaled_level}",
+                y_c * TR_SIZE + x_c
+            );
             scan_pos += 1;
             prev_level = abs_ac_coeff_minus_1 + 1;
             if first_ac {
@@ -712,8 +754,8 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
                     matrix[x][y] = 16u8;
                 }
             }
-            matrices.push(matrix);
         }
+        matrices.push(matrix);
     }
     let q_matrix = QuantisationMatrix { matrices };
     let tile_info = parse_tile_info(&mut bitreader, &frame_info);
