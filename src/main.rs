@@ -424,9 +424,11 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     // todo: filler
     let mut result_luma = vec![
         0u16;
-        (frame_header.frame_info.get_frame_height_in_samples_y() * frame_header.frame_info.get_frame_width_in_samples_y())
+        (frame_header.frame_info.get_frame_height_in_samples_y()
+            * frame_header.frame_info.get_frame_width_in_samples_y())
             as usize
     ];
+    let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
     for y_mb in
         (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
     {
@@ -434,14 +436,9 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize)
         {
             // process luma macroblock
-            // let num_blk_x = MB_WIDTH / TR_SIZE;
-            // let num_blk_y = MB_HEIGHT / TR_SIZE;
-            let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
-            // println!("bd_shift: {bd_shift}");
             let qp = tile_header.tile_qp[0 as usize];
             for y_blk in (0..MB_HEIGHT).step_by(TR_SIZE as usize) {
                 let y_blk_y = (y_mb + y_blk) as usize;
-                // println!("y_mb: {y_mb}, x_mb: {x_mb}, num_blk_y: {num_blk_y}, y_blk: {y_blk}, y_blk_y: {y_blk_y}");
                 for x_blk in (0..MB_WIDTH).step_by(TR_SIZE as usize) {
                     let x_blk_y = (x_mb + x_blk) as usize;
                     // scale transform coefficients per RFC section 6.3.1
@@ -458,40 +455,21 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                                     << (qp / 6))
                                     + (1 << (bd_shift - 1))
                                     >> bd_shift) as i16;
-                            /*
-                            println!(
-                                "scaled trans coeff for [{x},{y}] = {:?}, coef: {:?}",
-                                scaled_trans_coeff[x as usize][y as usize],
-                                trans_coeff[0][x_blk_y + x as usize][y_blk_y + y as usize]
-                            );
-                            */
                         }
                     }
 
                     // reconstruct samples
-                    let mut e = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
+                    let mut g = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
                     for x in 0..TR_SIZE {
-                        transform_6_3_2_2(&scaled_trans_coeff[x as usize], &mut e[x as usize]);
+                        transform_and_shift(&scaled_trans_coeff[x as usize], &mut g[x as usize]);
                     }
-                    let mut g = vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
-                    for x in 0..TR_SIZE {
-                        for y in 0..TR_SIZE {
-                            g[x as usize][y as usize] =
-                                ((e[x as usize][y as usize] + 64) >> 7) as i16;
-                            /*
-                            println!(
-                                "g[{x},{y}] = {:?}, e: {:?}",
-                                g[x as usize][y as usize], e[x as usize][y as usize]
-                            );
-                            */
-                        }
-                    }
+
                     let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
                     for y in 0..TR_SIZE as usize {
                         let mut in_row = vec![0i16; TR_SIZE as usize];
                         let mut out_row = vec![0i32; TR_SIZE as usize];
                         for x in 0..TR_SIZE {
-                            in_row[x as usize] = g[x as usize][y];
+                            in_row[x as usize] = g[x as usize][y] as i16;
                         }
                         transform_6_3_2_2(&in_row, &mut out_row);
                         for x in 0..TR_SIZE {
@@ -502,19 +480,17 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                     let offset = 1 << (bd_shift - 1) as i16;
                     for x in 0..TR_SIZE {
                         for y in 0..TR_SIZE {
-                            // println!("prior r[{x},{y}] = {:?}", r[x as usize][y as usize]);
                             r[x as usize][y as usize] =
                                 ((r[x as usize][y as usize] + offset) >> bd_shift) + offset;
-                            // println!("post r[{x},{y}] = {:?}", r[x as usize][y as usize]);
                         }
                     }
-                    for x in 0..TR_SIZE as usize {
-                        for y in 0..TR_SIZE as usize {
+                    for y in 0..TR_SIZE as usize {
+                        let luma_y = y_blk_y + y;
+                        for x in 0..TR_SIZE as usize {
                             let luma_x = x_blk_y + x;
-                            let luma_y = y_blk_y + y;
-                            let luma_idx =
-                                luma_y * frame_header.frame_info.get_frame_width_in_samples_y() as usize + luma_x;
-                            // println!("luma_index: {luma_idx}, luma_x: {luma_x}, luma_y: {luma_y}");
+                            let luma_idx = luma_y
+                                * frame_header.frame_info.get_frame_width_in_samples_y() as usize
+                                + luma_x;
                             result_luma[luma_idx] = r[x as usize][y as usize] as u16;
                         }
                     }
@@ -546,6 +522,16 @@ fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
         for j in 0..TR_SIZE as usize {
             y[i] += TR_MATRIX[j][i] * x[j] as i32;
         }
+    }
+}
+
+fn transform_and_shift(x: &Vec<i16>, y: &mut Vec<i32>) {
+    for i in 0..TR_SIZE as usize {
+        y[i] = 0;
+        for j in 0..TR_SIZE as usize {
+            y[i] += TR_MATRIX[j][i] * x[j] as i32;
+        }
+        y[i] = (y[i] + 64) >> 7;
     }
 }
 
