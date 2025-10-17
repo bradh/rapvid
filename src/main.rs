@@ -16,7 +16,7 @@ use std::{
 
 const MB_WIDTH: u32 = 16;
 const MB_HEIGHT: u32 = 16;
-const TR_SIZE: u32 = 8;
+const TR_SIZE: usize = 8;
 
 /* We could move this to build.rs and generate at build time.
 
@@ -429,6 +429,11 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             as usize
     ];
     let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
+    let mut scaled_trans_coeff = vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
+    let mut g = vec![0i32; TR_SIZE * TR_SIZE as usize];
+    let mut in_row = vec![0i16; TR_SIZE as usize];
+    let mut out_row = vec![0i32; TR_SIZE as usize];
+    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
     for y_mb in
         (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
     {
@@ -442,8 +447,6 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                 for x_blk in (0..MB_WIDTH).step_by(TR_SIZE as usize) {
                     let x_blk_y = (x_mb + x_blk) as usize;
                     // scale transform coefficients per RFC section 6.3.1
-                    let mut scaled_trans_coeff =
-                        vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
                     for y in 0..TR_SIZE {
                         for x in 0..TR_SIZE {
                             scaled_trans_coeff[x as usize][y as usize] =
@@ -459,17 +462,10 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                     }
 
                     // reconstruct samples
-                    let mut g = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
-                    for x in 0..TR_SIZE {
-                        transform_and_shift(&scaled_trans_coeff[x as usize], &mut g[x as usize]);
-                    }
-
-                    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
+                    transform_and_shift(&scaled_trans_coeff, &mut g);
                     for y in 0..TR_SIZE as usize {
-                        let mut in_row = vec![0i16; TR_SIZE as usize];
-                        let mut out_row = vec![0i32; TR_SIZE as usize];
                         for x in 0..TR_SIZE {
-                            in_row[x as usize] = g[x as usize][y] as i16;
+                            in_row[x] = g[x * TR_SIZE + y] as i16;
                         }
                         transform_6_3_2_2(&in_row, &mut out_row);
                         for x in 0..TR_SIZE {
@@ -498,10 +494,9 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             }
         }
     }
+    println!("starting yuv output");
     let mut f = File::create("out.yuv").expect("Unable to create file");
-    for i in result_luma {
-        f.write(&i.to_le_bytes())?;
-    }
+    f.write(unsafe { &result_luma.align_to::<u8>().1 })?;
     Ok(())
 }
 
@@ -525,13 +520,15 @@ fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
     }
 }
 
-fn transform_and_shift(x: &Vec<i16>, y: &mut Vec<i32>) {
-    for i in 0..TR_SIZE as usize {
-        y[i] = 0;
-        for j in 0..TR_SIZE as usize {
-            y[i] += TR_MATRIX[j][i] * x[j] as i32;
+fn transform_and_shift(x: &Vec<Vec<i16>>, y: &mut Vec<i32>) {
+    for column in 0..TR_SIZE as usize {
+        for i in 0..TR_SIZE as usize {
+            y[column * TR_SIZE + i] = 0;
+            for j in 0..TR_SIZE as usize {
+                y[column * TR_SIZE + i] += TR_MATRIX[j][i] * x[column][j] as i32;
+            }
+            y[column * TR_SIZE + i] = (y[column * TR_SIZE + i] + 64) >> 7;
         }
-        y[i] = (y[i] + 64) >> 7;
     }
 }
 
