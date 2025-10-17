@@ -256,11 +256,11 @@ impl FrameInfo {
     }
 
     fn get_frame_width_in_mbs_y(&self) -> u32 {
-        (self.get_frame_width_in_samples_y() + MB_WIDTH - 1) / MB_WIDTH
+        self.get_frame_width_in_samples_y().div_ceil(MB_WIDTH)
     }
 
     fn get_frame_height_in_mbs_y(&self) -> u32 {
-        (self.get_frame_height_in_samples_y() + MB_HEIGHT - 1) / MB_HEIGHT
+        self.get_frame_height_in_samples_y().div_ceil(MB_HEIGHT)
     }
 
     fn get_frame_width_in_samples_c(&self) -> u32 {
@@ -430,10 +430,10 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     ];
     let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
     let mut scaled_trans_coeff = vec![vec![0i16; TR_SIZE]; TR_SIZE];
-    let mut g = vec![0i32; TR_SIZE * TR_SIZE as usize];
-    let mut in_row = vec![0i16; TR_SIZE as usize];
-    let mut out_row = vec![0i32; TR_SIZE as usize];
-    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE];
+    let mut g = vec![0i32; TR_SIZE * TR_SIZE];
+    let mut in_row = vec![0i16; TR_SIZE];
+    let mut out_row = vec![0i32; TR_SIZE];
+    let mut r = vec![vec![0i32; TR_SIZE]; TR_SIZE];
     for y_mb in
         (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
     {
@@ -441,7 +441,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize)
         {
             // process luma macroblock
-            let qp = tile_header.tile_qp[0 as usize];
+            let qp = tile_header.tile_qp[0_usize];
             for y_blk in (0..MB_HEIGHT).step_by(TR_SIZE) {
                 let y_blk_y = (y_mb + y_blk) as usize;
                 for x_blk in (0..MB_WIDTH).step_by(TR_SIZE) {
@@ -449,10 +449,10 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                     // scale transform coefficients per RFC section 6.3.1
                     for y in 0..TR_SIZE {
                         for x in 0..TR_SIZE {
-                            scaled_trans_coeff[x as usize][y as usize] =
-                                (((trans_coeff[0][x_blk_y + x as usize][y_blk_y + y as usize]
+                            scaled_trans_coeff[x][y] =
+                                (((trans_coeff[0][x_blk_y + x][y_blk_y + y]
                                     as i32
-                                    * frame_header.q_matrix.matrices[0][x as usize][y as usize]
+                                    * frame_header.q_matrix.matrices[0][x][y]
                                         as i32
                                     * LEVEL_SCALE[(qp % 6) as usize] as i32)
                                     << (qp / 6))
@@ -469,25 +469,24 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                         }
                         transform_6_3_2_2(&in_row, &mut out_row);
                         for x in 0..TR_SIZE {
-                            r[x as usize][y] = out_row[x as usize];
+                            r[x][y] = out_row[x];
                         }
                     }
                     let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
                     let offset = 1 << (bd_shift - 1) as i16;
                     for x in 0..TR_SIZE {
                         for y in 0..TR_SIZE {
-                            r[x as usize][y as usize] =
-                                ((r[x as usize][y as usize] + offset) >> bd_shift) + offset;
+                            r[x][y] = ((r[x][y] + offset) >> bd_shift) + offset;
                         }
                     }
-                    for y in 0..TR_SIZE as usize {
+                    for y in 0..TR_SIZE {
                         let luma_y = y_blk_y + y;
-                        for x in 0..TR_SIZE as usize {
+                        for x in 0..TR_SIZE {
                             let luma_x = x_blk_y + x;
                             let luma_idx = luma_y
                                 * frame_header.frame_info.get_frame_width_in_samples_y() as usize
                                 + luma_x;
-                            result_luma[luma_idx] = r[x as usize][y as usize] as u16;
+                            result_luma[luma_idx] = r[x][y] as u16;
                         }
                     }
                 }
@@ -496,7 +495,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     }
     // println!("starting yuv output");
     let mut f = File::create("out.yuv").expect("Unable to create file");
-    f.write_all(unsafe { &result_luma.align_to::<u8>().1 })?;
+    f.write_all(unsafe { result_luma.align_to::<u8>().1 })?;
     Ok(())
 }
 
@@ -511,7 +510,7 @@ const TR_MATRIX: [[i32; 8]; 8] = [
     [18, -50, 75, -89, 89, -75, 50, -18],
 ];
 
-fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
+fn transform_6_3_2_2(x: &[i16], y: &mut [i32]) {
     for i in 0..TR_SIZE {
         y[i] = 0;
         for j in 0..TR_SIZE {
@@ -520,7 +519,7 @@ fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
     }
 }
 
-fn transform_and_shift(x: &Vec<Vec<i16>>, y: &mut Vec<i32>) {
+fn transform_and_shift(x: &[Vec<i16>], y: &mut [i32]) {
     for column in 0..TR_SIZE {
         for i in 0..TR_SIZE {
             y[column * TR_SIZE + i] = 0;
@@ -596,7 +595,7 @@ fn parse_tile_data(
             frame_info,
             q_matrix,
             tile_header,
-            &mut trans_coeff,
+            trans_coeff,
         );
     }
 }
@@ -611,7 +610,7 @@ fn macroblock_layer(
     frame_info: &FrameInfo,
     q_matrix: &QuantisationMatrix,
     tile_header: &TileHeader,
-    trans_coeff: &mut Vec<Vec<Vec<i16>>>,
+    trans_coeff: &mut [Vec<Vec<i16>>],
 ) {
     let sub_w = if component_index == 0 {
         1
@@ -686,7 +685,7 @@ fn ac_coeff_coding(
     bd_shift: u8,
     q_matrix: &QuantisationMatrix,
     qp: u8,
-    trans_coeff: &mut Vec<Vec<Vec<i16>>>,
+    trans_coeff: &mut [Vec<Vec<i16>>],
 ) {
     let mut scan_pos = 1;
     let mut first_ac = true;
@@ -710,7 +709,7 @@ fn ac_coeff_coding(
                 read_variable_length_code(bitreader, clip(0, 4, prev_level >> 2) as u8);
             let sign_ac_coeff = bitreader.read_bit().unwrap();
             let level = if sign_ac_coeff {
-                -1 * (abs_ac_coeff_minus_1 + 1)
+                -(abs_ac_coeff_minus_1 + 1)
             } else {
                 abs_ac_coeff_minus_1 + 1
             };
@@ -744,14 +743,12 @@ fn read_variable_length_code(
 
     if bitreader.read_bit().unwrap() {
         parse_exp_golomb = false;
+    } else if !bitreader.read_bit().unwrap() {
+        symbol_value += 1 << k;
+        parse_exp_golomb = false;
     } else {
-        if !bitreader.read_bit().unwrap() {
-            symbol_value += 1 << k;
-            parse_exp_golomb = false;
-        } else {
-            symbol_value += 2 << k;
-            parse_exp_golomb = true;
-        }
+        symbol_value += 2 << k;
+        parse_exp_golomb = true;
     }
 
     if parse_exp_golomb {
@@ -884,7 +881,7 @@ fn parse_tile_info(
             // println!("tile_size_in_fh: {tile_size_in_fh}");
         }
     }
-    let tile_info = TileInfo {
+    TileInfo {
         tile_width_in_mbs,
         tile_height_in_mbs,
         num_tiles,
@@ -892,9 +889,7 @@ fn parse_tile_info(
         tile_cols,
         row_starts,
         tile_rows,
-    };
-    // println!("\ttile_info: {tile_info:?}");
-    tile_info
+    }
 }
 
 #[derive(Debug)]
