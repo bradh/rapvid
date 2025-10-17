@@ -89,7 +89,7 @@ fn main() {
     let mut cursor = Cursor::new(data);
     while cursor.position() < datalen {
         let au_size = cursor.read_u32::<BigEndian>().unwrap();
-        println!("au_size: {au_size}");
+        // println!("au_size: {au_size}");
         let mut access_unit: Vec<u8> = vec![0; au_size as usize];
         cursor.read_exact(&mut access_unit).unwrap();
         parse_au(access_unit).unwrap();
@@ -316,7 +316,7 @@ struct TileInfo {
 struct FrameHeader {
     frame_info: FrameInfo,
     reserved_zero_8bits_1: u8,
-    colour_description: Option<ColourDescription>,
+    _colour_description: Option<ColourDescription>,
     q_matrix: QuantisationMatrix,
     tile_info: TileInfo,
     reserved_zero_8bits_2: u8,
@@ -331,9 +331,9 @@ impl FrameHeader {
 fn parse_pbu(pbu: Vec<u8>) -> Result<(), Error> {
     let mut cursor = Cursor::new(pbu);
     let pbu_type: PbuType = cursor.read_u8().unwrap().into();
-    let group_id = cursor.read_u16::<BigEndian>().unwrap();
+    let _group_id = cursor.read_u16::<BigEndian>().unwrap();
     let reserved_zero_8bits = cursor.read_u8().unwrap();
-    println!("pbu_header: pbu_type: {pbu_type:?}, group_id: {group_id}",);
+    // println!("pbu_header: pbu_type: {pbu_type:?}, group_id: {group_id}",);
     if reserved_zero_8bits != 0 {
         Error::new(
             std::io::ErrorKind::InvalidData,
@@ -378,10 +378,10 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             "header frame_info reserved bits zero 8 bits (third lot) not actually zero",
         );
     }
-    println!("\tframe_info: {:?}", frame_header.frame_info);
-    println!("\tnum_tiles: {:?}", frame_header.tile_info.num_tiles);
+    // println!("\tframe_info: {:?}", frame_header.frame_info);
+    // println!("\tnum_tiles: {:?}", frame_header.tile_info.num_tiles);
     let num_components = frame_header.get_num_components();
-    println!("\tnum_components: {num_components}");
+    // println!("\tnum_components: {num_components}");
     let mut trans_coeff = vec![
         vec![
             vec![0i16; frame_header.frame_info.frame_height as usize];
@@ -397,7 +397,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     // println!("tile_size: {tile_size}");
     let initial_position = cursor.position();
     let tile_header = parse_tile_header(cursor, num_components);
-    println!("tile_header: {:?}", tile_header);
+    // println!("tile_header: {:?}", tile_header);
 
     for component_index in 0..num_components {
         let component_data_len = tile_header.tile_data_size[component_index as usize];
@@ -429,11 +429,11 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             as usize
     ];
     let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
-    let mut scaled_trans_coeff = vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
+    let mut scaled_trans_coeff = vec![vec![0i16; TR_SIZE]; TR_SIZE];
     let mut g = vec![0i32; TR_SIZE * TR_SIZE as usize];
     let mut in_row = vec![0i16; TR_SIZE as usize];
     let mut out_row = vec![0i32; TR_SIZE as usize];
-    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
+    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE];
     for y_mb in
         (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
     {
@@ -442,9 +442,9 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
         {
             // process luma macroblock
             let qp = tile_header.tile_qp[0 as usize];
-            for y_blk in (0..MB_HEIGHT).step_by(TR_SIZE as usize) {
+            for y_blk in (0..MB_HEIGHT).step_by(TR_SIZE) {
                 let y_blk_y = (y_mb + y_blk) as usize;
-                for x_blk in (0..MB_WIDTH).step_by(TR_SIZE as usize) {
+                for x_blk in (0..MB_WIDTH).step_by(TR_SIZE) {
                     let x_blk_y = (x_mb + x_blk) as usize;
                     // scale transform coefficients per RFC section 6.3.1
                     for y in 0..TR_SIZE {
@@ -463,7 +463,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
 
                     // reconstruct samples
                     transform_and_shift(&scaled_trans_coeff, &mut g);
-                    for y in 0..TR_SIZE as usize {
+                    for y in 0..TR_SIZE {
                         for x in 0..TR_SIZE {
                             in_row[x] = g[x * TR_SIZE + y] as i16;
                         }
@@ -494,9 +494,9 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             }
         }
     }
-    println!("starting yuv output");
+    // println!("starting yuv output");
     let mut f = File::create("out.yuv").expect("Unable to create file");
-    f.write(unsafe { &result_luma.align_to::<u8>().1 })?;
+    f.write_all(unsafe { &result_luma.align_to::<u8>().1 })?;
     Ok(())
 }
 
@@ -512,19 +512,19 @@ const TR_MATRIX: [[i32; 8]; 8] = [
 ];
 
 fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
-    for i in 0..TR_SIZE as usize {
+    for i in 0..TR_SIZE {
         y[i] = 0;
-        for j in 0..TR_SIZE as usize {
+        for j in 0..TR_SIZE {
             y[i] += TR_MATRIX[j][i] * x[j] as i32;
         }
     }
 }
 
 fn transform_and_shift(x: &Vec<Vec<i16>>, y: &mut Vec<i32>) {
-    for column in 0..TR_SIZE as usize {
-        for i in 0..TR_SIZE as usize {
+    for column in 0..TR_SIZE {
+        for i in 0..TR_SIZE {
             y[column * TR_SIZE + i] = 0;
-            for j in 0..TR_SIZE as usize {
+            for j in 0..TR_SIZE {
                 y[column * TR_SIZE + i] += TR_MATRIX[j][i] * x[column][j] as i32;
             }
             y[column * TR_SIZE + i] = (y[column * TR_SIZE + i] + 64) >> 7;
@@ -637,8 +637,8 @@ fn macroblock_layer(
     // println!("bd_shift: {bd_shift}");
     let qp = tile_header.tile_qp[component_index as usize];
     // println!("qp: {qp}, q_matrix: {:?}, level_scale: {:?}, product: {:?}", q_matrix.matrices[0][0][0], level_scale[0], q_matrix.matrices[0][0][0] as i32 * level_scale[0] as i32);
-    for y in (0..blk_height).step_by(TR_SIZE as usize) {
-        for x in (0..blk_width).step_by(TR_SIZE as usize) {
+    for y in (0..blk_height).step_by(TR_SIZE) {
+        for x in (0..blk_width).step_by(TR_SIZE) {
             let abs_dc_coeff_diff = read_variable_length_code(
                 bitreader,
                 clip(0u8, 5u8, (parse_state.prev_dc_diff >> 1) as u8),
@@ -720,19 +720,6 @@ fn ac_coeff_coding(
             let y_c = (blk_pos >> 3) as u32;
             trans_coeff[component_index as usize][(x0 + x_c) as usize][(y0 + y_c) as usize] =
                 level as i16;
-            // println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: {level}", x0 + x_c, y0 + y_c);
-            let scaled_level = ((level
-                * q_matrix.matrices[component_index as usize][x_c as usize][y_c as usize] as i32
-                * LEVEL_SCALE[(qp % 6) as usize] as i32)
-                << (qp / 6))
-                + (1 << (bd_shift - 1))
-                >> bd_shift;
-            /*
-            println!(
-                "scaled_level for pixel {:?}: {scaled_level}",
-                y_c * TR_SIZE + x_c
-            );
-            */
             scan_pos += 1;
             prev_level = abs_ac_coeff_minus_1 + 1;
             if first_ac {
@@ -803,7 +790,7 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
         None
     };
     let use_q_matrix = bitreader.read_bit().unwrap();
-    println!("\tuse_q_matrix: {use_q_matrix}");
+    // println!("\tuse_q_matrix: {use_q_matrix}");
     let mut matrices = Vec::with_capacity(frame_info.chroma_format_idc.num_comps().into());
     for _i in 0..frame_info.chroma_format_idc.num_comps() {
         let mut matrix: [[u8; 8]; 8] = [[0u8; 8]; 8];
@@ -825,7 +812,7 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
     Ok(FrameHeader {
         frame_info,
         reserved_zero_8bits_1,
-        colour_description,
+        _colour_description: colour_description,
         q_matrix,
         tile_info,
         reserved_zero_8bits_2,
@@ -834,15 +821,15 @@ fn parse_frame_header(cursor: &mut Cursor<Vec<u8>>) -> Result<FrameHeader, Error
 
 fn parse_frame_info(cursor: &mut Cursor<Vec<u8>>) -> FrameInfo {
     let profile_idc: Profile = cursor.read_u8().unwrap().into();
-    println!("\tprofile level: {profile_idc:?}");
+    // println!("\tprofile level: {profile_idc:?}");
     let level_idc = cursor.read_u8().unwrap();
-    println!("\tlevel: {}", (level_idc as f32) / 30.0);
+    // println!("\tlevel: {}", (level_idc as f32) / 30.0);
     let temp = cursor.read_u8().unwrap();
     let band_idc = temp >> 5;
     let reserved_zero_5bits = temp & 0b11111;
     let frame_width = cursor.read_u24::<BigEndian>().unwrap();
     let frame_height = cursor.read_u24::<BigEndian>().unwrap();
-    println!("\tframe_width: {frame_width}, frame_height: {frame_height}");
+    // println!("\tframe_width: {frame_width}, frame_height: {frame_height}");
     let temp = cursor.read_u8().unwrap();
     let chroma_format_idc: ChromaFormat = (temp >> 4).into();
     let bit_depth_minus8 = temp & 0b1111;
@@ -906,17 +893,17 @@ fn parse_tile_info(
         row_starts,
         tile_rows,
     };
-    println!("\ttile_info: {tile_info:?}");
+    // println!("\ttile_info: {tile_info:?}");
     tile_info
 }
 
 #[derive(Debug)]
 struct TileHeader {
-    tile_header_size: u16,
-    tile_index: u16,
+    _tile_header_size: u16,
+    _tile_index: u16,
     tile_data_size: Vec<u32>,
     tile_qp: Vec<u8>,
-    reserved_zero_8bits: u8,
+    _reserved_zero_8bits: u8,
 }
 
 fn parse_tile_header(cursor: &mut Cursor<Vec<u8>>, num_components: u8) -> TileHeader {
@@ -938,11 +925,11 @@ fn parse_tile_header(cursor: &mut Cursor<Vec<u8>>, num_components: u8) -> TileHe
     //);
     assert!(cursor.position() == initial_pos + tile_header_size as u64);
     TileHeader {
-        tile_header_size,
-        tile_index,
+        _tile_header_size: tile_header_size,
+        _tile_index: tile_index,
         tile_data_size,
         tile_qp,
-        reserved_zero_8bits,
+        _reserved_zero_8bits: reserved_zero_8bits,
     }
 }
 
@@ -999,5 +986,5 @@ fn parse_metadata_user_defined(cursor: &mut Cursor<Vec<u8>>, payload_size: u32) 
     cursor.read_exact(&mut uuid).unwrap();
     let mut user_defined_data_payload: Vec<u8> = vec![0; (payload_size - 16) as usize];
     cursor.read_exact(&mut user_defined_data_payload).unwrap();
-    println!("\tuser defined metadata: {uuid:02x?}, payload: {user_defined_data_payload:02x?}");
+    // println!("\tuser defined metadata: {uuid:02x?}, payload: {user_defined_data_payload:02x?}");
 }
