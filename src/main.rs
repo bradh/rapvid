@@ -488,11 +488,15 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                     }
                     let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
                     for y in 0..TR_SIZE as usize {
-                        let mut row = vec![0i16; TR_SIZE as usize];
+                        let mut in_row = vec![0i16; TR_SIZE as usize];
+                        let mut out_row = vec![0i32; TR_SIZE as usize];
                         for x in 0..TR_SIZE {
-                            row[x as usize] = g[x as usize][y];
+                            in_row[x as usize] = g[x as usize][y];
                         }
-                        transform_6_3_2_2(&row, &mut r[y]);
+                        transform_6_3_2_2(&in_row, &mut out_row);
+                        for x in 0..TR_SIZE {
+                            r[x as usize][y] = out_row[x as usize];
+                        }
                     }
                     let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
                     let offset = 1 << (bd_shift - 1) as i16;
