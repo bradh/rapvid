@@ -4,9 +4,11 @@ use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
 use std::cmp::max;
 use std::cmp::min;
+use std::fs::File;
 use std::io::Error;
 use std::io::Seek;
 use std::io::SeekFrom;
+use std::io::Write;
 use std::{
     fs,
     io::{Cursor, Read},
@@ -420,9 +422,11 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
     }
     // }
     // todo: filler
-    let result_luma = Vec::<i16>::with_capacity(
-        (frame_header.frame_info.frame_height * frame_header.frame_info.frame_width) as usize,
-    );
+    let mut result_luma = vec![
+        0u16;
+        (frame_header.frame_info.get_frame_height_in_samples_y() * frame_header.frame_info.get_frame_width_in_samples_y())
+            as usize
+    ];
     for y_mb in
         (0..frame_header.frame_info.get_frame_height_in_samples_y()).step_by(MB_HEIGHT as usize)
     {
@@ -453,24 +457,91 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                                     << (qp / 6))
                                     + (1 << (bd_shift - 1))
                                     >> bd_shift) as i16;
+                            /*
                             println!(
                                 "scaled trans coeff for [{x},{y}] = {:?}, coef: {:?}",
                                 scaled_trans_coeff[x as usize][y as usize],
                                 trans_coeff[0][x_blk_y + x as usize][y_blk_y + y as usize]
                             );
+                            */
                         }
                     }
+
                     // TODO: reconstruct samples
-                    // See 6.3.2
-                    // calculate bdShift
-                    // let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
-                    // TODO: modify reconstructed samples r[x][y]
-                    // see equation just above 6.3.1
+                    let mut e = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
+                    for x in 0..TR_SIZE {
+                        transform_6_3_2_2(&scaled_trans_coeff[x as usize], &mut e[x as usize]);
+                    }
+                    let mut g = vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
+                    for x in 0..TR_SIZE {
+                        for y in 0..TR_SIZE {
+                            g[x as usize][y as usize] =
+                                ((e[x as usize][y as usize] + 64) >> 7) as i16;
+                            /*
+                            println!(
+                                "g[{x},{y}] = {:?}, e: {:?}",
+                                g[x as usize][y as usize], e[x as usize][y as usize]
+                            );
+                            */
+                        }
+                    }
+                    let mut r = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
+                    for y in 0..TR_SIZE as usize {
+                        let mut row = vec![0i16; TR_SIZE as usize];
+                        for x in 0..TR_SIZE {
+                            row[x as usize] = g[x as usize][y];
+                        }
+                        transform_6_3_2_2(&row, &mut r[y]);
+                    }
+                    let bd_shift = 20 - frame_header.frame_info.get_bit_depth();
+                    let offset = 1 << (bd_shift - 1) as i16;
+                    for x in 0..TR_SIZE {
+                        for y in 0..TR_SIZE {
+                            // println!("prior r[{x},{y}] = {:?}", r[x as usize][y as usize]);
+                            r[x as usize][y as usize] =
+                                ((r[x as usize][y as usize] + offset) >> bd_shift) + offset;
+                            // println!("post r[{x},{y}] = {:?}", r[x as usize][y as usize]);
+                        }
+                    }
+                    for x in 0..TR_SIZE as usize {
+                        for y in 0..TR_SIZE as usize {
+                            let luma_x = x_blk_y + x;
+                            let luma_y = y_blk_y + y;
+                            let luma_idx =
+                                luma_y * frame_header.frame_info.get_frame_width_in_samples_y() as usize + luma_x;
+                            // println!("luma_index: {luma_idx}, luma_x: {luma_x}, luma_y: {luma_y}");
+                            result_luma[luma_idx] = r[x as usize][y as usize] as u16;
+                        }
+                    }
                 }
             }
         }
     }
+    let mut f = File::create("out.yuv").expect("Unable to create file");
+    for i in result_luma {
+        f.write(&i.to_le_bytes())?;
+    }
     Ok(())
+}
+
+const TR_MATRIX: [[i32; 8]; 8] = [
+    [64, 64, 64, 64, 64, 64, 64, 64],
+    [89, 75, 50, 18, -18, -50, -75, -89],
+    [84, 35, -35, -84, -84, -35, 35, 84],
+    [75, -18, -89, -50, 50, 89, 18, -75],
+    [64, -64, -64, 64, 64, -64, -64, 64],
+    [50, -89, 18, 75, -75, -18, 89, -50],
+    [35, -84, 84, -35, -35, 84, -84, 35],
+    [18, -50, 75, -89, 89, -75, 50, -18],
+];
+
+fn transform_6_3_2_2(x: &Vec<i16>, y: &mut Vec<i32>) {
+    for i in 0..TR_SIZE as usize {
+        y[i] = 0;
+        for j in 0..TR_SIZE as usize {
+            y[i] += TR_MATRIX[j][i] * x[j] as i32;
+        }
+    }
 }
 
 struct ParseState {
@@ -642,7 +713,7 @@ fn ac_coeff_coding(
             let y_c = (blk_pos >> 3) as u32;
             // println!("x0 + x_c: {:?}, y0 + y_c: {:?}, level: 0", x0 + x_c, y0 + y_c);
             trans_coeff[component_index as usize][(x0 + x_c) as usize][(y0 + y_c) as usize] = 0;
-            println!("scaled_level for pixel {:?}: 0", y_c * TR_SIZE + x_c);
+            // println!("scaled_level for pixel {:?}: 0", y_c * TR_SIZE + x_c);
             scan_pos += 1;
         }
         prev_run = coeff_zero_run;
@@ -668,10 +739,12 @@ fn ac_coeff_coding(
                 << (qp / 6))
                 + (1 << (bd_shift - 1))
                 >> bd_shift;
+            /*
             println!(
                 "scaled_level for pixel {:?}: {scaled_level}",
                 y_c * TR_SIZE + x_c
             );
+            */
             scan_pos += 1;
             prev_level = abs_ac_coeff_minus_1 + 1;
             if first_ac {
