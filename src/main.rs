@@ -434,15 +434,16 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
             (0..frame_header.frame_info.get_frame_width_in_samples_y()).step_by(MB_WIDTH as usize)
         {
             // process luma macroblock
-            let num_blk_x = MB_WIDTH / TR_SIZE;
-            let num_blk_y = MB_HEIGHT / TR_SIZE;
+            // let num_blk_x = MB_WIDTH / TR_SIZE;
+            // let num_blk_y = MB_HEIGHT / TR_SIZE;
             let bd_shift = frame_header.frame_info.get_bit_depth() - 2;
             // println!("bd_shift: {bd_shift}");
             let qp = tile_header.tile_qp[0 as usize];
-            for y_blk in (0..num_blk_y).step_by(TR_SIZE as usize) {
-                for x_blk in (0..num_blk_x).step_by(TR_SIZE as usize) {
+            for y_blk in (0..MB_HEIGHT).step_by(TR_SIZE as usize) {
+                let y_blk_y = (y_mb + y_blk) as usize;
+                // println!("y_mb: {y_mb}, x_mb: {x_mb}, num_blk_y: {num_blk_y}, y_blk: {y_blk}, y_blk_y: {y_blk_y}");
+                for x_blk in (0..MB_WIDTH).step_by(TR_SIZE as usize) {
                     let x_blk_y = (x_mb + x_blk) as usize;
-                    let y_blk_y = (y_mb + y_blk) as usize;
                     // scale transform coefficients per RFC section 6.3.1
                     let mut scaled_trans_coeff =
                         vec![vec![0i16; TR_SIZE as usize]; TR_SIZE as usize];
@@ -467,7 +468,7 @@ fn parse_frame(cursor: &mut Cursor<Vec<u8>>) -> Result<(), Error> {
                         }
                     }
 
-                    // TODO: reconstruct samples
+                    // reconstruct samples
                     let mut e = vec![vec![0i32; TR_SIZE as usize]; TR_SIZE as usize];
                     for x in 0..TR_SIZE {
                         transform_6_3_2_2(&scaled_trans_coeff[x as usize], &mut e[x as usize]);
