@@ -121,7 +121,7 @@ fn parse_frame(
     let mut bits = BigEndianReader::new(&frame_data);
     let frame_header: FrameHeader = FrameHeader::parse_from(&mut bits)?;
     // TODO: rest
-    // println!("frame_header: {frame_header:?}");
+    println!("frame_header: {frame_header:?}");
     Ok(())
 }
 

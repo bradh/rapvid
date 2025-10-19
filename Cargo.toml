@@ -2,8 +2,21 @@
 name = "rapvid"
 version = "0.1.0"
 edition = "2024"
+default-run = "apvinfo"
 
 [dependencies]
 bitter = "0.8.1"
 byteorder = "1.5.0"
 clap = { version = "4.5.49", features = ["derive"] } 
+
+[[bin]]
+name = "apvinfo"
+path = "src/bin/apvinfo/apvinfo.rs"
+
+[[bin]]
+name = "old"
+path = "src/bin/old/main.rs"
+
+[lib]
+name = "rapvid"
+path = "src/lib/mod.rs"
