@@ -127,3 +127,45 @@ impl Debug for ColourPrimaries {
         }
     }
 }
+
+#[derive(PartialEq, Eq)]
+#[repr(u8)]
+/// Transfer characteristics.
+///
+/// TransferCharacteristics either indicates the reference opto-electronic transfer characteristic function of the source
+/// picture as a function of a source input linear optical intensity input L<sub>c</sub> with a nominal real-valued range of 0 to 1
+/// or indicates the inverse of the reference electro-optical transfer characteristic function as a function of an output
+/// linear optical intensity L<sub>o</sub> with a nominal real-valued range of 0 to 1.
+pub enum TransferCharacteristics {
+    /// Reserved for future use by ITU-T | ISO/IEC.
+    Reserved = 0,
+
+    /// Rec. ITU-R BT.709-6.
+    ///
+    /// This value is also applicable to transfer characteristics specified in Rec. ITU-R BT.1361-0 conventional colour gamut system (historical).
+    ///
+    /// This value is functionally the same as the values 6, 14 and 15.
+    Bt709_6 = 1,
+
+    /// Unspecified.
+    ///
+    /// Image characteristics are unknown or are determined by the application.
+    Unspecified = 2,
+
+    // 3 is reserved for future use by ITU-T | ISO/IEC. We'll map that back to 0.
+    /// Rec. ITU-R BT.470-6 System M (historical).
+    ///
+    /// Assumed display gamma 2.2.
+    ///
+    /// This value is also applicable to transfer characteristics specified in:
+    /// - United States National Television System Committee 1953 Recommendation for transmission standards for colour television
+    /// - United States Federal Communications Commission Title 47 Code of Federal Regulations (2003) 73.682 (a) (20)
+    /// - Rec. ITU-R BT.1700-0 625 PAL and 625 SECAM
+    Bt470_6M = 4,
+
+    /// Rec. ITU-R BT.470-6 System M (historical).
+    ///
+    /// Assumed display gamma 2.8
+    Bt470_6BG = 5,
+    // TODO: there are many more
+}
