@@ -1,4 +1,4 @@
-use std::{fmt::Debug, io::Read, u8, u32};
+use std::{fmt::Debug, io::Read};
 
 use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
@@ -241,10 +241,10 @@ fn parse_au(access_unit: &[u8], apvinfo: &mut ApvInfo) -> Result<(), std::io::Er
                     frame.header.frame_info.capture_time_distance,
                     apvinfo.capture_time_distance_max,
                 );
-                if let Some(colour_description) = frame.header.colour_description {
-                    if !apvinfo.colour_descriptions.contains(&colour_description) {
-                        apvinfo.colour_descriptions.push(colour_description);
-                    }
+                if let Some(colour_description) = frame.header.colour_description
+                    && !apvinfo.colour_descriptions.contains(&colour_description)
+                {
+                    apvinfo.colour_descriptions.push(colour_description);
                 }
             }
             PrimitiveBitstreamUnit::Metadata(metadatas) => {
