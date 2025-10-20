@@ -149,7 +149,7 @@ fn main() -> std::io::Result<()> {
                 .expect("must be one colour_description value")
         );
     } else {
-        println!("Colour descriptiond: {:?}", apvinfo.colour_descriptions);
+        println!("Colour description: {:?}", apvinfo.colour_descriptions);
     }
     println!("Total metadata found: {:?}", apvinfo.metadata_count);
     Ok(())
