@@ -1,6 +1,6 @@
 use std::{fmt::Debug, u8};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
     Profile422_10 = 33,
     Profile422_12 = 44,
@@ -40,7 +40,7 @@ impl Debug for Profile {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ChromaFormat {
     Mono = 0,
     HorizSubsample = 2,

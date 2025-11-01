@@ -1,3 +1,4 @@
+use std::cmp::{max, min};
 use std::{fmt::Debug, io::Read};
 
 use byteorder::{BigEndian, ReadBytesExt};
@@ -28,6 +29,10 @@ struct ApvInfo {
     capture_time_distance_min: u8,
     capture_time_distance_max: u8,
     colour_descriptions: Vec<ColourDescription>,
+    tile_width_in_mbs_min: u32,
+    tile_width_in_mbs_max: u32,
+    tile_height_in_mbs_min: u32,
+    tile_height_in_mbs_max: u32,
     metadata_count: usize,
 }
 
@@ -48,6 +53,10 @@ impl Default for ApvInfo {
             capture_time_distance_min: u8::MAX,
             capture_time_distance_max: u8::MIN,
             colour_descriptions: vec![],
+            tile_width_in_mbs_min: u32::MAX,
+            tile_width_in_mbs_max: u32::MIN,
+            tile_height_in_mbs_min: u32::MAX,
+            tile_height_in_mbs_max: u32::MIN,
             metadata_count: 0,
         }
     }
@@ -57,12 +66,13 @@ fn main() -> std::io::Result<()> {
     let args = Cli::parse();
     // println!("path: {:?}", args.path);
     println!(
-        "Advanced Professional Video (APV) information for {:?}",
+        "Advanced Professional Video (APV) summary information for {:?}:",
         args.path
     );
     let data = std::fs::read(args.path)?;
     let mut apvinfo = ApvInfo::default();
     parse_apv_codestream_data(data, &mut apvinfo)?;
+    print!("\t");
     if apvinfo.frame_width_min == apvinfo.frame_width_max {
         println!("frame width: {:?}", apvinfo.frame_width_max);
     } else {
@@ -71,6 +81,7 @@ fn main() -> std::io::Result<()> {
             apvinfo.frame_width_min, apvinfo.frame_width_max
         );
     }
+    print!("\t");
     if apvinfo.frame_height_min == apvinfo.frame_height_max {
         println!("frame height: {:?}", apvinfo.frame_height_max);
     } else {
@@ -79,6 +90,7 @@ fn main() -> std::io::Result<()> {
             apvinfo.frame_height_min, apvinfo.frame_height_max
         );
     }
+    print!("\t");
     if apvinfo.bit_depth_min == apvinfo.bit_depth_max {
         println!("bit depth: {:?}", apvinfo.bit_depth_max);
     } else {
@@ -87,6 +99,7 @@ fn main() -> std::io::Result<()> {
             apvinfo.bit_depth_min, apvinfo.bit_depth_max
         );
     }
+    print!("\t");
     if apvinfo.profiles.len() == 1 {
         println!(
             "APV profile: {:?}",
@@ -95,6 +108,7 @@ fn main() -> std::io::Result<()> {
     } else {
         println!("Multiple APV profiles: {:?}", apvinfo.profiles);
     }
+    print!("\t");
     if apvinfo.level_idc_min == apvinfo.level_idc_max {
         println!(
             "level: {:?} ({:?})",
@@ -110,6 +124,7 @@ fn main() -> std::io::Result<()> {
             apvinfo.level_idc_max,
         );
     }
+    print!("\t");
     if apvinfo.bands.len() == 1 {
         println!(
             "band: {:?}",
@@ -118,6 +133,7 @@ fn main() -> std::io::Result<()> {
     } else {
         println!("Multiple bands: {:?}", apvinfo.bands);
     }
+    print!("\t");
     if apvinfo.chroma_formats.len() == 1 {
         let uniform_chroma_format = apvinfo
             .chroma_formats
@@ -127,6 +143,7 @@ fn main() -> std::io::Result<()> {
     } else {
         println!("Multiple chroma formats: {:?}", apvinfo.chroma_formats);
     }
+    print!("\t");
     if apvinfo.capture_time_distance_min == apvinfo.capture_time_distance_max {
         println!(
             "capture time distance: {:?}",
@@ -138,6 +155,7 @@ fn main() -> std::io::Result<()> {
             apvinfo.capture_time_distance_min, apvinfo.capture_time_distance_max,
         );
     }
+    print!("\t");
     if apvinfo.colour_descriptions.is_empty() {
         println!("Colour descriptions were not provided");
     } else if apvinfo.colour_descriptions.len() == 1 {
@@ -151,6 +169,31 @@ fn main() -> std::io::Result<()> {
     } else {
         println!("Colour description: {:?}", apvinfo.colour_descriptions);
     }
+    print!("\t");
+    if apvinfo.tile_width_in_mbs_min == apvinfo.tile_width_in_mbs_max {
+        println!(
+            "tile width in macroblocks: {:?}",
+            apvinfo.tile_width_in_mbs_min
+        );
+    } else {
+        println!(
+            "tile width in macroblock variable: {:?} to {:?}",
+            apvinfo.tile_width_in_mbs_min, apvinfo.tile_width_in_mbs_max,
+        );
+    }
+    print!("\t");
+    if apvinfo.tile_height_in_mbs_min == apvinfo.tile_height_in_mbs_max {
+        println!(
+            "tile height in macroblocks: {:?}",
+            apvinfo.tile_height_in_mbs_min
+        );
+    } else {
+        println!(
+            "tile height in macroblock variable: {:?} to {:?}",
+            apvinfo.tile_height_in_mbs_min, apvinfo.tile_height_in_mbs_max,
+        );
+    }
+    print!("\t");
     println!("Total metadata found: {:?}", apvinfo.metadata_count);
     Ok(())
 }
@@ -192,60 +235,7 @@ fn parse_au(access_unit: &[u8], apvinfo: &mut ApvInfo) -> Result<(), std::io::Er
         let pbu = parse_pbu(&pbu_data)?;
         match pbu {
             PrimitiveBitstreamUnit::PrimaryFrame(frame) => {
-                apvinfo.frame_width_min =
-                    std::cmp::min(frame.header.frame_info.frame_width, apvinfo.frame_width_min);
-                apvinfo.frame_width_max =
-                    std::cmp::max(frame.header.frame_info.frame_width, apvinfo.frame_width_max);
-                apvinfo.frame_height_min = std::cmp::min(
-                    frame.header.frame_info.frame_height,
-                    apvinfo.frame_height_min,
-                );
-                apvinfo.frame_height_max = std::cmp::max(
-                    frame.header.frame_info.frame_height,
-                    apvinfo.frame_height_max,
-                );
-                if !apvinfo
-                    .profiles
-                    .contains(&frame.header.frame_info.profile_idc)
-                {
-                    apvinfo.profiles.push(frame.header.frame_info.profile_idc);
-                }
-                apvinfo.level_idc_min =
-                    std::cmp::min(frame.header.frame_info.level_idc, apvinfo.level_idc_min);
-                apvinfo.level_idc_max =
-                    std::cmp::max(frame.header.frame_info.level_idc, apvinfo.level_idc_max);
-                if !apvinfo.bands.contains(&frame.header.frame_info.band_idc) {
-                    apvinfo.bands.push(frame.header.frame_info.band_idc);
-                }
-                if !apvinfo
-                    .chroma_formats
-                    .contains(&frame.header.frame_info.chroma_format_idc)
-                {
-                    apvinfo
-                        .chroma_formats
-                        .push(frame.header.frame_info.chroma_format_idc);
-                }
-                apvinfo.bit_depth_min = std::cmp::min(
-                    frame.header.frame_info.bit_depth_minus8 + 8,
-                    apvinfo.bit_depth_min,
-                );
-                apvinfo.bit_depth_max = std::cmp::max(
-                    frame.header.frame_info.bit_depth_minus8 + 8,
-                    apvinfo.bit_depth_max,
-                );
-                apvinfo.capture_time_distance_min = std::cmp::min(
-                    frame.header.frame_info.capture_time_distance,
-                    apvinfo.capture_time_distance_min,
-                );
-                apvinfo.capture_time_distance_max = std::cmp::max(
-                    frame.header.frame_info.capture_time_distance,
-                    apvinfo.capture_time_distance_max,
-                );
-                if let Some(colour_description) = frame.header.colour_description
-                    && !apvinfo.colour_descriptions.contains(&colour_description)
-                {
-                    apvinfo.colour_descriptions.push(colour_description);
-                }
+                update_summary_with_primary_frame(apvinfo, frame);
             }
             PrimitiveBitstreamUnit::Metadata(metadatas) => {
                 apvinfo.metadata_count += metadatas.len();
@@ -256,6 +246,50 @@ fn parse_au(access_unit: &[u8], apvinfo: &mut ApvInfo) -> Result<(), std::io::Er
         }
     }
     Ok(())
+}
+
+fn update_summary_with_primary_frame(apvinfo: &mut ApvInfo, frame: Frame) {
+    apvinfo.frame_width_min = min(frame.header.frame_info.frame_width, apvinfo.frame_width_min);
+    apvinfo.frame_width_max = max(frame.header.frame_info.frame_width, apvinfo.frame_width_max);
+    let frame_info = &(frame.header.frame_info);
+    apvinfo.frame_height_min = min(frame_info.frame_height, apvinfo.frame_height_min);
+    apvinfo.frame_height_max = max(frame_info.frame_height, apvinfo.frame_height_max);
+    if !apvinfo.profiles.contains(&frame_info.profile_idc) {
+        apvinfo.profiles.push(frame_info.profile_idc);
+    }
+    apvinfo.level_idc_min = min(frame_info.level_idc, apvinfo.level_idc_min);
+    apvinfo.level_idc_max = max(frame.header.frame_info.level_idc, apvinfo.level_idc_max);
+    if !apvinfo.bands.contains(&frame_info.band_idc) {
+        apvinfo.bands.push(frame.header.frame_info.band_idc);
+    }
+    if !apvinfo
+        .chroma_formats
+        .contains(&frame_info.chroma_format_idc)
+    {
+        apvinfo.chroma_formats.push(frame_info.chroma_format_idc);
+    }
+    apvinfo.bit_depth_min = min(frame_info.bit_depth_minus8 + 8, apvinfo.bit_depth_min);
+    apvinfo.bit_depth_max = max(frame_info.bit_depth_minus8 + 8, apvinfo.bit_depth_max);
+    apvinfo.capture_time_distance_min = min(
+        frame_info.capture_time_distance,
+        apvinfo.capture_time_distance_min,
+    );
+    apvinfo.capture_time_distance_max = max(
+        frame_info.capture_time_distance,
+        apvinfo.capture_time_distance_max,
+    );
+    if let Some(colour_description) = frame.header.colour_description
+        && !apvinfo.colour_descriptions.contains(&colour_description)
+    {
+        apvinfo.colour_descriptions.push(colour_description);
+    }
+    let tile_info = &(frame.header.tile_info);
+    apvinfo.tile_width_in_mbs_min = min(tile_info.tile_width_in_mbs, apvinfo.tile_width_in_mbs_min);
+    apvinfo.tile_width_in_mbs_max = max(tile_info.tile_width_in_mbs, apvinfo.tile_width_in_mbs_max);
+    apvinfo.tile_height_in_mbs_min =
+        min(tile_info.tile_height_in_mbs, apvinfo.tile_height_in_mbs_min);
+    apvinfo.tile_height_in_mbs_max =
+        max(tile_info.tile_height_in_mbs, apvinfo.tile_height_in_mbs_max);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -320,19 +354,6 @@ fn parse_pbu(pbu: &[u8]) -> Result<PrimitiveBitstreamUnit, std::io::Error> {
         PbuType::Filler => todo!(),
     })
 }
-
-/*
-#[derive(Debug)]
-struct TileInfo {
-    tile_width_in_mbs: u32,
-    tile_height_in_mbs: u32,
-    num_tiles: u32,
-    col_starts: Vec<u32>,
-    tile_cols: u32,
-    row_starts: Vec<u32>,
-    tile_rows: u32,
-}
-*/
 
 fn parse_metadata(cursor: &mut std::io::Cursor<&[u8]>) -> Result<Vec<Metadata>, std::io::Error> {
     let mut metadatas = vec![];

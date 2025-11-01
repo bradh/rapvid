@@ -144,12 +144,40 @@ pub struct QuantisationMatrix {
     pub matrices: Vec<[[u8; 8]; 8]>,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub struct TileInfo {
+    pub tile_width_in_mbs: u32,
+    pub tile_height_in_mbs: u32,
+    // TODO: tile size in frame header
+}
+
+impl TileInfo {
+    pub fn parse_from(bits: &mut BigEndianReader) -> Result<TileInfo, std::io::Error> {
+        let tile_width_in_mbs = bits.read_bits(20).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Could not read tile_width_in_mbs for tile_info",
+            )
+        })? as u32;
+        let tile_height_in_mbs = bits.read_bits(20).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Could not read tile_height_in_mbs for tile_info",
+            )
+        })? as u32;
+        Ok(Self {
+            tile_width_in_mbs,
+            tile_height_in_mbs,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct FrameHeader {
     pub frame_info: FrameInfo,
     pub colour_description: Option<ColourDescription>,
     pub q_matrix: QuantisationMatrix,
-    // tile_info: TileInfo,
+    pub tile_info: TileInfo,
 }
 
 impl FrameHeader {
@@ -229,13 +257,14 @@ impl FrameHeader {
             matrices.push(matrix);
         }
         let q_matrix = QuantisationMatrix { matrices };
-        // TODO: parse tile info
+        let tile_info = TileInfo::parse_from(bits)?;
         // TODO: parse reserved bits
         // TODO: byte alignment
         Ok(FrameHeader {
             frame_info,
             colour_description,
             q_matrix,
+            tile_info,
         })
     }
 }
