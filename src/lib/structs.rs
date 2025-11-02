@@ -1,5 +1,8 @@
 use std::io::Read as _;
 
+use av_data::pixel::{
+    ColorPrimaries, FromPrimitive as _, MatrixCoefficients, TransferCharacteristic, YUVRange,
+};
 use bitter::{BigEndianReader, BitReader as _};
 
 use crate::enums::{ChromaFormat, Profile};
@@ -133,10 +136,10 @@ impl FrameInfo {
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct ColourDescription {
-    pub color_primaries: u8,
-    pub transfer_characteristics: u8,
-    pub matrix_coefficients: u8,
-    pub full_range_flag: bool,
+    pub color_primaries: ColorPrimaries,
+    pub transfer_characteristics: TransferCharacteristic,
+    pub matrix_coefficients: MatrixCoefficients,
+    pub full_range_flag: YUVRange,
 }
 
 #[derive(Debug)]
@@ -172,6 +175,17 @@ impl TileInfo {
     }
 }
 
+fn byte_aligned(bits: &mut BigEndianReader) -> Result<(), std::io::Error> {
+    while !bits.byte_aligned() {
+        bits.read_bit().ok_or_else(|| {std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Could not read bit to get byte alignment",
+            )
+        })?;
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct FrameHeader {
     pub frame_info: FrameInfo,
@@ -203,30 +217,56 @@ impl FrameHeader {
             )
         })?;
         let colour_description = if color_description_present_flag {
-            let color_primaries = bits.read_u8().ok_or_else(|| {
+            let color_primaries_u8 = bits.read_u8().ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Could not read color_primaries for frame_header",
                 )
             })?;
-            let transfer_characteristics = bits.read_u8().ok_or_else(|| {
+            let color_primaries = ColorPrimaries::from_u8(color_primaries_u8).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Could not convert frame_header colour_primaries into a valid value",
+                )
+            })?;
+            let transfer_characteristics_u8 = bits.read_u8().ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Could not read transfer_characteristics for frame_header",
                 )
             })?;
-            let matrix_coefficients = bits.read_u8().ok_or_else(|| {
+            let transfer_characteristics = TransferCharacteristic::from_u8(
+                transfer_characteristics_u8,
+            )
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Could not convert frame_header transfer_characteristics into a valid value",
+                )
+            })?;
+            let matrix_coefficients_u8 = bits.read_u8().ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Could not read matrix_coefficients for frame_header",
                 )
             })?;
-            let full_range_flag = bits.read_bit().ok_or_else(|| {
+            let matrix_coefficients = MatrixCoefficients::from_u8(matrix_coefficients_u8)
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "Could not convert frame_header matrix_coefficients into a valid value",
+                    )
+                })?;
+            let full_range_flag_bool = bits.read_bit().ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "Could not read full_range_flag for frame_header",
                 )
             })?;
+            let full_range_flag = match full_range_flag_bool {
+                true => YUVRange::Full,
+                false => YUVRange::Limited,
+            };
             Some(ColourDescription {
                 color_primaries,
                 transfer_characteristics,
@@ -258,8 +298,20 @@ impl FrameHeader {
         }
         let q_matrix = QuantisationMatrix { matrices };
         let tile_info = TileInfo::parse_from(bits)?;
-        // TODO: parse reserved bits
-        // TODO: byte alignment
+        let reserved_zero_8bits = bits.read_u8().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Could not read reserved_zero_8bits (second set) for frame_header",
+            )
+        })?;
+        if reserved_zero_8bits != 0 {
+            // TODO: we are meant to ignore this entire PBU
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Frame header reserved_zero_8bits (second set) not actually zero",
+            );
+        }
+        byte_aligned(bits)?;
         Ok(FrameHeader {
             frame_info,
             colour_description,

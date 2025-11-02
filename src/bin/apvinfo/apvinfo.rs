@@ -3,6 +3,7 @@ use std::io::Read;
 
 use byteorder::{BigEndian, ReadBytesExt};
 use clap::Parser;
+use rapvid::{MB_HEIGHT, MB_WIDTH};
 use rapvid::enums::ChromaFormat;
 use rapvid::enums::Profile;
 use rapvid::pbu::PrimitiveBitstreamUnit;
@@ -160,15 +161,20 @@ fn main() -> std::io::Result<()> {
     if apvinfo.colour_descriptions.is_empty() {
         println!("Colour descriptions were not provided");
     } else if apvinfo.colour_descriptions.len() == 1 {
+        let colour_description = apvinfo
+            .colour_descriptions
+            .first()
+            .expect("must be one colour_description value");
+
         println!(
-            "Colour description: {:?}",
-            apvinfo
-                .colour_descriptions
-                .first()
-                .expect("must be one colour_description value")
+            "Colour primaries: {:?}, transfer characteristics: {:?}, matrix coefficients: {:?}, range: {:?}",
+            colour_description.color_primaries,
+            colour_description.transfer_characteristics,
+            colour_description.matrix_coefficients,
+            colour_description.full_range_flag
         );
     } else {
-        println!("Colour description: {:?}", apvinfo.colour_descriptions);
+        println!("Colour descriptions: {:?}", apvinfo.colour_descriptions);
     }
     print!("\t");
     if apvinfo.tile_width_in_mbs_min == apvinfo.tile_width_in_mbs_max {
@@ -193,6 +199,14 @@ fn main() -> std::io::Result<()> {
             "tile height in macroblock variable: {:?} to {:?}",
             apvinfo.tile_height_in_mbs_min, apvinfo.tile_height_in_mbs_max,
         );
+    }
+    if (apvinfo.frame_width_min == apvinfo.frame_width_max) && (apvinfo.frame_height_min == apvinfo.frame_height_max) && (apvinfo.tile_width_in_mbs_min == apvinfo.tile_width_in_mbs_max) && (apvinfo.tile_height_in_mbs_min == apvinfo.tile_height_in_mbs_max) {
+        let tile_width_pixels = apvinfo.tile_width_in_mbs_min * MB_WIDTH;
+        let tile_height_pixels = apvinfo.tile_height_in_mbs_min * MB_HEIGHT;
+        let tile_columns = apvinfo.frame_width_min.div_ceil(tile_width_pixels);
+        let tile_rows = apvinfo.frame_height_min.div_ceil(tile_height_pixels);
+        let num_tiles = tile_columns * tile_rows;
+        println!("\tnumber of tiles: {num_tiles} ({tile_columns} x {tile_rows})");
     }
     print!("\t");
     println!("Total metadata found: {:?}", apvinfo.metadata_count);
