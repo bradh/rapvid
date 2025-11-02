@@ -5,22 +5,22 @@ use bitter::{BigEndianReader, BitReader as _};
 use crate::enums::{ChromaFormat, Profile};
 
 #[derive(Debug)]
-pub struct Frame {
+pub struct ApvFrame {
     pub header: FrameHeader,
 }
 
-impl Frame {
+impl ApvFrame {
     pub fn parse_frame(
         cursor: &mut std::io::Cursor<&[u8]>,
         num_bytes: usize,
-    ) -> Result<Frame, std::io::Error> {
+    ) -> Result<ApvFrame, std::io::Error> {
         let mut frame_data = Vec::with_capacity(num_bytes);
         cursor.read_to_end(&mut frame_data)?;
         let mut bits = BigEndianReader::new(&frame_data);
         let frame_header: FrameHeader = FrameHeader::parse_from(&mut bits)?;
         // TODO: rest
         // println!("frame_header: {frame_header:?}");
-        Ok(Frame {
+        Ok(ApvFrame {
             header: frame_header,
         })
     }
@@ -268,3 +268,6 @@ impl FrameHeader {
         })
     }
 }
+
+#[derive(Debug)]
+pub struct Metadata {}
